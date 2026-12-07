@@ -1,2 +1,5 @@
 # AvatarRT
-A modular, low-latency inference and interaction framework for real-time conversational digital humans, integrating ASR, LLM, TTS, and avatar rendering.
+
+AvatarRT 是一个面向实时数字人对话的模块化推理与交互框架。
+
+项目处于初始化阶段。

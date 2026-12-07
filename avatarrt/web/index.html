@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AvatarRT · 对话</title>
+<link rel="stylesheet" href="/assets/style.css">
+<header><strong>Avatar<span>RT</span></strong><small>本地语音会话</small></header>
+<main>
+  <section class="stage" aria-label="数字人"><div class="head"><div class="visor"><i></i><i></i></div><div id="mouth"></div></div><div class="shadow"></div></section>
+  <section class="panel">
+    <p id="status" role="status">正在连接</p>
+    <h1>数字人对话</h1>
+    <div id="conversation" role="log" aria-label="对话记录"></div>
+    <form><label for="question">你的问题</label><textarea id="question" required maxlength="300" placeholder="输入文字，与数字人对话"></textarea>
+    <div class="actions"><button id="ask" disabled>发送问题</button><button type="button" id="stop" disabled>打断回答</button></div></form>
+  </section>
+</main><script type="module" src="/assets/app.js"></script>
+</html>

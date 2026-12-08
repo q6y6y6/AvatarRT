@@ -2,10 +2,11 @@
 import asyncio
 import base64
 import logging
+from time import monotonic
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from .adapters.contracts import MAX_AVATAR_AUDIO_BYTES, MEDIA_FRAME_BYTES, RATE, Avatar, Dialogue, Speech
+from .adapters.contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, MEDIA_FRAME_BYTES, RATE, Avatar, Dialogue, Speech
 
 logger = logging.getLogger(__name__)
 CLOSE_TIMEOUT = 1.0
@@ -56,7 +57,7 @@ class Session:
             self.task.cancel()
             self.task = None
 
-    def start(self, turn: int, question: str):
+    def start(self, turn: int, question: str, *, start_frame: int | None = None):
         if self.closed:
             raise RuntimeError("会话已关闭")
         if turn <= self.last_turn or not question.strip():
@@ -66,7 +67,7 @@ class Session:
         self.active = self.last_turn = turn
         self.sent_samples = self.played_samples = 0
         self.playback_progress.clear()
-        self.task = asyncio.create_task(self._answer(turn, question))
+        self.task = asyncio.create_task(self._answer(turn, question, start_frame, monotonic()))
         self.tasks.add(self.task)
         self.task.add_done_callback(self.tasks.discard)
 
@@ -98,7 +99,7 @@ class Session:
             if pending:
                 logger.warning("%d turn task(s) still stopping after session close", len(pending))
 
-    async def _answer(self, turn, question):
+    async def _answer(self, turn, question, start_frame, started_at):
         answer = []
         offset = 0
         frame_index = 0
@@ -123,6 +124,10 @@ class Session:
                         return
                     if not audio:
                         raise ValueError("语音合成未返回音频")
+                    # The browser keeps animating while the dialogue and TTS models run.
+                    if start_frame is not None:
+                        frame_index = start_frame + round((monotonic() - started_at) * AVATAR_FPS)
+                        start_frame = None
                     sent = 0
                     async with closing_stream(self.avatar.render(bytes(audio), frame_index)) as frames:
                         async for jpeg in frames:
@@ -136,6 +141,7 @@ class Session:
                                 return
                             self.sent_samples = end_offset
                             await self._emit(dict(type="media", turn=turn, offset=offset, rate=RATE,
+                                                 source_frame=frame_index,
                                                  pcm=base64.b64encode(pcm).decode(),
                                                  jpeg=base64.b64encode(jpeg).decode()))
                             offset = end_offset

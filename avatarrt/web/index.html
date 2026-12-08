@@ -1,24 +1,54 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AvatarRT · 对话</title>
-<link rel="stylesheet" href="/assets/style.css">
-<header><strong>Avatar<span>RT</span></strong><small>本地语音会话</small></header>
-<main>
-  <section class="stage" aria-label="数字人">
-    <canvas id="avatar-frame" width="640" height="360" aria-label="人物画面" role="img"></canvas>
-  </section>
-  <section class="panel">
-    <p id="status" role="status">正在连接</p>
-    <h1>数字人对话</h1>
-    <div id="conversation" role="log" aria-label="对话记录"></div>
-    <div id="microphone">
-      <button type="button" id="mic-toggle" aria-pressed="false" disabled>开启麦克风</button>
-      <span id="mic-status" role="status">麦克风已关闭</span>
-    </div>
-    <form><label for="question">你的问题</label><textarea id="question" required maxlength="300" placeholder="输入文字，与数字人对话"></textarea>
-    <div class="actions"><button id="ask" disabled>发送问题</button><button type="button" id="stop" disabled>打断回答</button></div></form>
-  </section>
-</main><script type="module" src="/assets/app.js"></script>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>AvatarRT · 数字人对话</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="wave" viewBox="0 0 24 24"><path d="M3 11v2m4-6v10m5-15v20m5-17v14m4-9v4"/></symbol>
+      <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></symbol>
+      <symbol id="mic-off" viewBox="0 0 24 24"><path d="m3 3 18 18M9 9v3a3 3 0 0 0 5 2m1-4V5a3 3 0 0 0-5.8-1M5 10v2a7 7 0 0 0 11.6 5.3M19 10v2l-.2 1.7M12 19v3m-3 0h6"/></symbol>
+      <symbol id="phone" viewBox="0 0 24 24"><path d="M2.7 13.2c4.5-6.3 14.1-6.3 18.6 0 .5.8.4 1.5-.3 2.1l-1.7 1.3c-.6.5-1.4.4-1.9-.2l-2.1-2.7a11 11 0 0 0-6.6 0l-2.1 2.7c-.5.6-1.3.7-1.9.2L3 15.3c-.7-.6-.8-1.3-.3-2.1Z"/></symbol>
+      <symbol id="chat" viewBox="0 0 24 24"><path d="M20.5 14.5a3 3 0 0 1-3 3H9l-5.5 4v-15a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3Z"/><path d="M8 8h8m-8 4h5"/></symbol>
+    </defs>
+  </svg>
+  <main class="room">
+    <header class="brand">
+      <svg aria-hidden="true"><use href="#wave"/></svg>
+      <strong>AvatarRT</strong><h1>数字人对话</h1>
+    </header>
+    <section class="stage" aria-label="数字人通话画面">
+      <canvas id="avatar-frame" width="640" height="360" aria-label="人物画面" role="img"></canvas>
+      <div class="tools" role="group" aria-label="通话控制">
+        <button id="mic-toggle" type="button" disabled>
+          <svg aria-hidden="true"><use id="mic-icon" href="#mic-off"/></svg><span id="mic-label">开启麦克风</span>
+        </button>
+        <button id="hangup" type="button" disabled>
+          <svg aria-hidden="true"><use href="#phone"/></svg>结束对话
+        </button>
+      </div>
+      <p id="poster-error" hidden>人物画面暂不可用</p>
+      <p class="stage-status" role="status"><span id="status">正在连接</span></p>
+      <div id="call-ended" hidden>
+        <svg aria-hidden="true"><use href="#phone"/></svg>
+        <h2 id="end-title">对话已结束</h2>
+        <button type="button" id="restart">开始新对话</button>
+      </div>
+    </section>
+    <footer>
+      <p class="input-status"><svg aria-hidden="true"><use href="#wave"/></svg><span id="mic-status" role="status">麦克风已关闭</span></p>
+      <button type="button" id="show-chat" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#chat"/></svg>对话记录</button>
+    </footer>
+  </main>
+  <dialog id="chat-panel" aria-labelledby="chat-title">
+    <header><h2 id="chat-title">对话记录</h2><button id="close-chat" type="button" aria-label="关闭对话记录">×</button></header>
+    <div id="conversation" role="log" aria-label="本次对话记录"></div>
+  </dialog>
+  <script type="module" src="/assets/app.js"></script>
+</body>
 </html>

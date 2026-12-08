@@ -1,3 +1,4 @@
+import { IdleLoop } from "./idle-loop.js";
 import { setupMicrophone } from "./microphone.js";
 
 const $ = id => document.getElementById(id);
@@ -5,9 +6,11 @@ const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws");
 const prerollSeconds = 0.32;
 const canvas = $("avatar-frame");
 const picture = canvas.getContext("2d");
-const poster = new Image();
-const posterUrl = "/avatar/idle.jpg";
-let audio, playback, active = 0, sequence = 0, manualTurn = 0;
+const idle = new IdleLoop(unavailable => { $("poster-error").hidden = !unavailable; });
+const transition = document.createElement("canvas");
+let mode, transitionAt;
+let callClosed = false;
+let audio, playback, active = 0, sequence = 0;
 let nextTime = 0, ended = false, response;
 let decoding = Promise.resolve(), displayedFrame;
 const playing = new Map();
@@ -20,8 +23,27 @@ function draw(frame) {
   picture.drawImage(frame, 0, 0);
 }
 
-poster.onload = () => { if (!displayedFrame) draw(poster); };
-poster.src = posterUrl;
+// A short dissolve covers the mouth change and any pose drift during network buffering.
+function present(frame, nextMode) {
+  const now = performance.now();
+  if (mode && mode !== nextMode) {
+    transition.width = canvas.width;
+    transition.height = canvas.height;
+    transition.getContext("2d").drawImage(canvas, 0, 0);
+    transitionAt = now;
+  }
+  mode = nextMode;
+  draw(frame);
+  const opacity = 1 - (now - transitionAt) / 100;
+  if (opacity > 0) {
+    picture.globalAlpha = opacity;
+    picture.drawImage(transition, 0, 0, canvas.width, canvas.height);
+    picture.globalAlpha = 1;
+  } else {
+    transitionAt = undefined;
+  }
+  $("poster-error").hidden = true;
+}
 
 function getAudio() {
   if (!audio) {
@@ -46,9 +68,6 @@ function reset(status) {
   nextTime = 0;
   decoding = Promise.resolve();
   displayedFrame = undefined;
-  if (poster.naturalWidth) draw(poster);
-  else picture.clearRect(0, 0, canvas.width, canvas.height);
-  $("stop").disabled = true;
   $("status").textContent = status;
 }
 
@@ -66,7 +85,7 @@ function addLine(role, text) {
   const content = document.createTextNode(text);
   line.append(name, content);
   $("conversation").append(line);
-  line.scrollIntoView({block: "nearest"});
+  $("conversation").scrollTop = $("conversation").scrollHeight;
   return content;
 }
 
@@ -78,7 +97,7 @@ function bufferMedia(msg, bitmap) {
     let sample = binary.charCodeAt(i * 2) + 256 * binary.charCodeAt(i * 2 + 1);
     values[i] = (sample >= 32768 ? sample - 65536 : sample) / 32768;
   }
-  buffered.push({buffer, bitmap, turn: msg.turn, offset: msg.offset + buffer.length});
+  buffered.push({buffer, bitmap, phase: msg.source_frame, turn: msg.turn, offset: msg.offset + buffer.length});
   bufferedSeconds += buffer.duration;
   scheduleBufferedAudio();
 }
@@ -109,13 +128,13 @@ function scheduleBufferedAudio() {
     // Give a new run a scheduling lead. Adjacent buffers share the same boundary.
     nextTime = now + 0.02;
   }
-  for (const {buffer, bitmap, turn, offset} of buffered) {
+  for (const {buffer, bitmap, phase, turn, offset} of buffered) {
     const source = audio.createBufferSource();
     source.buffer = buffer;
     source.connect(playback);
     const start = nextTime;
     nextTime += buffer.duration;
-    playing.set(source, {start, end: nextTime, bitmap, turn, offset});
+    playing.set(source, {start, end: nextTime, bitmap, phase, turn, offset});
     source.onended = () => source.disconnect();
     source.start(start);
   }
@@ -132,7 +151,7 @@ function audioOutputTime() {
 
 function drawPlayingMedia() {
   const now = audioOutputTime();
-  let completed;
+  let completed, speaking = false;
   for (const [source, frame] of playing) {
     if (frame.end <= now) {
       playing.delete(source);
@@ -141,41 +160,80 @@ function drawPlayingMedia() {
       continue;
     }
     if (frame.start <= now) {
+      speaking = true;
       if (displayedFrame !== frame) {
-        draw(frame.bitmap);
+        idle.follow(frame.phase ?? 0);
+        idle.frame(frame.phase ?? 0);
+        present(frame.bitmap, "speech");
         displayedFrame = frame;
       }
     }
     break;
   }
-  if (!completed) return;
+  if (!completed) return speaking;
   if (active === completed.turn && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({type: "media_progress", turn: completed.turn, offset: completed.offset}));
   }
   if (!playing.size && !ended) $("status").textContent = "正在缓冲音画";
   finish();
+  return speaking;
 }
 
 function animate() {
-  if (playing.size) drawPlayingMedia();
+  if (callClosed) return;
+  if (!playing.size || !drawPlayingMedia()) {
+    const frame = idle.next();
+    if (frame && (displayedFrame !== frame || transitionAt !== undefined)) {
+      present(frame, "idle");
+      displayedFrame = frame;
+    }
+  }
   requestAnimationFrame(animate);
 }
 animate();
 
-const handleVoiceMessage = setupMicrophone(ws, getAudio, message => {
-  if (message.state === "transcript" && message.manual_turn === manualTurn) {
-    const {capture, revision, text} = message;
-    void submitQuestion(text, {capture, revision});
-  }
+const microphone = setupMicrophone(ws, getAudio, message => {
+  if (message.state === "transcript") void submitTranscript(message);
 });
-ws.onopen = () => { $("ask").disabled = false; reset("就绪"); };
-ws.onclose = () => { $("ask").disabled = true; reset("连接已关闭，请刷新页面"); };
+ws.onopen = () => {
+  $("mic-toggle").disabled = $("hangup").disabled = false;
+  document.querySelector(".stage").toggleAttribute("data-connected", true);
+  reset("就绪");
+};
+
+function closeCall(title) {
+  if (callClosed) return;
+  callClosed = true;
+  microphone.stop();
+  idle.close();
+  reset(title);
+  if (audio) void audio.close();
+  $("mic-toggle").disabled = $("hangup").disabled = true;
+  document.querySelector(".tools").hidden = true;
+  document.querySelector(".stage-status").hidden = true;
+  $("end-title").textContent = title;
+  $("call-ended").hidden = false;
+  if (!$("chat-panel").open) $("restart").focus();
+}
+
+$("hangup").onclick = () => {
+  closeCall("对话已结束");
+  ws.close(1000);
+};
+ws.onclose = () => closeCall("连接已断开");
+$("restart").onclick = () => location.reload();
+$("show-chat").onclick = () => {
+  $("chat-panel").showModal();
+  $("conversation").scrollTop = $("conversation").scrollHeight;
+};
+$("close-chat").onclick = () => $("chat-panel").close();
 ws.onmessage = event => {
+  if (callClosed) return;
   const msg = JSON.parse(event.data);
   if (msg.type === "voice" && msg.state === "speaking" && active && msg.stopped_turn === active) {
     reset("已被插话打断");
   }
-  if (handleVoiceMessage(msg)) return;
+  if (microphone.handleMessage(msg)) return;
   if (!active || msg.turn !== active) return;
   if (msg.type === "text") response.appendData(msg.text);
   if (msg.type === "media") queueMedia(msg);
@@ -190,38 +248,24 @@ ws.onmessage = event => {
   if (msg.type === "error") reset("本轮失败 · " + msg.text);
 };
 
-$("stop").onclick = () => {
-  ws.send(JSON.stringify({type: "stop", turn: active}));
-  reset("已打断");
-};
-
-async function submitQuestion(question, voice) {
-  if (!question || ws.readyState !== WebSocket.OPEN) return;
-  if (active) $("stop").click();
-  if (poster.complete && !poster.naturalWidth) poster.src = posterUrl;
-  const turn = ++sequence;
-  if (!voice) {
-    manualTurn = turn;
-    $("question").value = "";
+async function submitTranscript({text, capture, revision}) {
+  if (callClosed || !text || ws.readyState !== WebSocket.OPEN) return;
+  if (active) {
+    ws.send(JSON.stringify({type: "stop", turn: active}));
+    reset("已被插话打断");
   }
+  const turn = ++sequence;
   active = turn;
-  $("stop").disabled = false;
   $("status").textContent = "正在准备回答";
-  addLine(voice ? "你 · 语音" : "你", question);
+  addLine("你 · 语音", text);
   response = addLine("AvatarRT", "");
   try {
     const {context} = getAudio();
     if (context.state !== "running") await context.resume();
     if (turn === active && ws.readyState === WebSocket.OPEN) {
-      const input = voice ? {voice} : {text: question};
-      ws.send(JSON.stringify({type: "ask", turn, ...input}));
+      ws.send(JSON.stringify({type: "ask", turn, start_frame: idle.phase(prerollSeconds), voice: {capture, revision}}));
     }
   } catch (error) {
     if (turn === active) reset("音频启动失败 · " + error.message);
   }
 }
-
-document.querySelector("form").onsubmit = event => {
-  event.preventDefault();
-  void submitQuestion($("question").value.trim());
-};

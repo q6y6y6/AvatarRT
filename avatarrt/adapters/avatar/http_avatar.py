@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 
 import aiohttp
 
-from ..contracts import MAX_JPEG_BYTES
+from ..contracts import AVATAR_FPS, MAX_JPEG_BYTES
 
 RENDER_TIMEOUT = aiohttp.ClientTimeout(total=120, connect=3, sock_read=15)
 POSTER_TIMEOUT = aiohttp.ClientTimeout(total=3)
@@ -25,8 +25,8 @@ class HTTPAvatar:
         self.client = client
         self.url = url.rstrip("/")
 
-    async def poster(self) -> bytes:
-        async with self.client.get(f"{self.url}/idle.jpg", timeout=POSTER_TIMEOUT,
+    async def idle_frame(self, index: int) -> tuple[bytes, int, int]:
+        async with self.client.get(f"{self.url}/idle.jpg", params={"frame": index}, timeout=POSTER_TIMEOUT,
                                    allow_redirects=False) as response:
             if response.status != 200 or response.content_type != "image/jpeg":
                 raise ValueError("人物驱动服务未提供待机画面")
@@ -37,7 +37,12 @@ class HTTPAvatar:
                 poster.extend(chunk)
             if not poster.startswith(b"\xff\xd8") or not poster.endswith(b"\xff\xd9"):
                 raise ValueError("待机画面格式无效")
-            return bytes(poster)
+            # Older renderers expose only a static poster.
+            count = int(response.headers.get("X-Avatar-Frames", 1))
+            fps = int(response.headers.get("X-Avatar-Fps", AVATAR_FPS))
+            if not 0 <= index < count or fps != AVATAR_FPS:
+                raise ValueError("待机帧元数据无效")
+            return bytes(poster), count, fps
 
     async def render(self, pcm: bytes, start_frame: int) -> AsyncIterator[bytes]:
         try:

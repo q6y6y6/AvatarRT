@@ -132,9 +132,12 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                     yield frame
 
         session = self.setup_session(TwoPhrases(), avatar=RecordingAvatar())
-        session.start(1, "你好")
-        await session.task
-        self.assertEqual(offsets, [0, 2])
+        with patch("avatarrt.session.monotonic", side_effect=[10.0, 11.0]):
+            session.start(1, "你好", start_frame=17)
+            await session.task
+        self.assertEqual(offsets, [42, 44])
+        self.assertEqual([e["source_frame"] for e in self.events if e["type"] == "media"],
+                         [42, 43, 44, 45])
         self.assertEqual([e["offset"] for e in self.events if e["type"] == "media"],
                          [0, 882, 914, 1796])
 

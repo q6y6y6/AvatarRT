@@ -31,11 +31,18 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
 
     async def avatar_poster(request):
         try:
-            poster = await request.app[HTTP_AVATAR].poster()
+            index = int(request.query.get("frame", "0"))
+            if index < 0:
+                raise ValueError
+        except ValueError:
+            raise web.HTTPBadRequest(text="无效的待机帧")
+        try:
+            poster, count, fps = await request.app[HTTP_AVATAR].idle_frame(index)
         except (ClientError, TimeoutError, ValueError) as exc:
             raise web.HTTPBadGateway(text="人物待机画面暂不可用") from exc
         return web.Response(body=poster, content_type="image/jpeg",
-                            headers={"Cache-Control": "no-store"})
+                            headers={"Cache-Control": "no-store", "X-Avatar-Frames": str(count),
+                                     "X-Avatar-Fps": str(fps)})
 
     async def connect(request):
         origin = request.headers.get("Origin")
@@ -78,12 +85,16 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
                         raise ValueError("无效轮次")
                     turn = data["turn"]
                     if command == "ask":
+                        start_frame = data.get("start_frame")
+                        if start_frame is not None and (type(start_frame) is not int
+                                                        or not 0 <= start_frame <= 2**32):
+                            raise ValueError("无效的人物起始帧")
                         voice_ref = data.get("voice")
                         if voice_ref is None:
                             question = data.get("text")
                             if not isinstance(question, str) or len(question) > 300:
                                 raise ValueError("问题限 300 字")
-                            session.start(turn, question)
+                            session.start(turn, question, start_frame=start_frame)
                             voice.supersede_with_text(turn)
                         else:
                             if not isinstance(voice_ref, dict):
@@ -93,7 +104,7 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
                             if question is None:
                                 await ws.send_json(dict(type="error", turn=turn, text="这段语音已过期"))
                                 continue
-                            session.start(turn, question)
+                            session.start(turn, question, start_frame=start_frame)
                     elif command == "stop":
                         session.interrupt(turn)
                     elif command == "played":

@@ -9,6 +9,8 @@ const statuses = {
 export function setupMicrophone(ws, getAudio, onVoiceEvent) {
   const button = document.getElementById("mic-toggle");
   const status = document.getElementById("mic-status");
+  const label = document.getElementById("mic-label");
+  const icon = document.getElementById("mic-icon");
   let current = null;
   let sequence = 0;
 
@@ -27,8 +29,8 @@ export function setupMicrophone(ws, getAudio, onVoiceEvent) {
         ws.send(JSON.stringify({type: "voice_stop", capture: id}));
       }
     }
-    button.textContent = "开启麦克风";
-    button.setAttribute("aria-pressed", "false");
+    label.textContent = "开启麦克风";
+    icon.setAttribute("href", "#mic-off");
     status.textContent = message;
   }
 
@@ -36,8 +38,8 @@ export function setupMicrophone(ws, getAudio, onVoiceEvent) {
     if (ws.readyState !== WebSocket.OPEN) return;
     const capture = {id: ++sequence};
     current = capture;
-    button.textContent = "关闭麦克风";
-    button.setAttribute("aria-pressed", "true");
+    label.textContent = "麦克风静音";
+    icon.setAttribute("href", "#mic");
     status.textContent = "正在请求麦克风权限";
     try {
       const {context, playback} = getAudio();
@@ -83,25 +85,22 @@ export function setupMicrophone(ws, getAudio, onVoiceEvent) {
     } catch (error) {
       if (current !== capture) return;
       stop(error.name === "NotAllowedError"
-        ? "麦克风权限未授予，可以重试或使用文字"
-        : "麦克风启动失败，可以重试或使用文字");
+        ? "请允许浏览器使用麦克风，然后重试"
+        : "麦克风启动失败，请重新开启");
     }
   }
 
   button.onclick = () => current ? stop() : void start();
-  ws.addEventListener("open", () => { button.disabled = false; });
-  ws.addEventListener("close", () => {
-    stop("连接已断开");
-    button.disabled = true;
-  });
   window.addEventListener("pagehide", () => stop());
 
-  return message => {
+  function handleMessage(message) {
     if (message.type !== "voice") return false;
     if (current?.id === message.capture) {
       status.textContent = message.state === "error" ? message.text : statuses[message.state];
       onVoiceEvent(message);
     }
     return true;
-  };
+  }
+
+  return {stop, handleMessage};
 }

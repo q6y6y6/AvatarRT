@@ -5,6 +5,7 @@ import base64
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -69,7 +70,6 @@ class Wav2LipRenderer:
 
         self.melspectrogram = melspectrogram
         self.frames = read_video(video)
-        self.poster = encode_jpeg(self.frames[0])
         self.boxes, self.faces = self.prepare_faces(SFDDetector(
             "cpu", path_to_detector=str(detector_weights)))
 
@@ -140,9 +140,22 @@ def create_app(renderer):
     async def health(_request):
         return web.json_response({"ready": True, "fps": AVATAR_FPS, "source_frames": len(renderer.frames)})
 
-    async def idle(_request):
-        return web.Response(body=renderer.poster, content_type="image/jpeg",
-                            headers={"Cache-Control": "no-store"})
+    @lru_cache(maxsize=64)
+    def idle_jpeg(index):
+        return encode_jpeg(renderer.frames[index])
+
+    async def idle(request):
+        try:
+            index = int(request.query.get("frame", "0"))
+        except ValueError:
+            raise web.HTTPBadRequest(text="无效的待机帧")
+        if not 0 <= index < len(renderer.frames):
+            raise web.HTTPNotFound()
+        jpeg = await asyncio.to_thread(idle_jpeg, index)
+        return web.Response(body=jpeg, content_type="image/jpeg", headers={
+            "Cache-Control": "no-store", "X-Avatar-Frames": str(len(renderer.frames)),
+            "X-Avatar-Fps": str(AVATAR_FPS),
+        })
 
     async def render(request):
         if request.content_type != "application/octet-stream":

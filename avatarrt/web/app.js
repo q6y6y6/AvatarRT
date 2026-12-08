@@ -16,6 +16,7 @@ let decoding = Promise.resolve(), displayedFrame;
 const playing = new Map();
 const buffered = [];
 let bufferedSeconds = 0;
+let outputTimer;
 
 function draw(frame) {
   if (canvas.width !== frame.width) canvas.width = frame.width;
@@ -56,6 +57,7 @@ function getAudio() {
 
 function reset(status) {
   active = 0;
+  clearTimeout(outputTimer);
   for (const [source, frame] of playing) {
     source.stop();
     frame.bitmap.close();
@@ -135,7 +137,12 @@ function scheduleBufferedAudio() {
     const start = nextTime;
     nextTime += buffer.duration;
     playing.set(source, {start, end: nextTime, bitmap, phase, turn, offset});
-    source.onended = () => source.disconnect();
+    source.onended = () => {
+      source.disconnect();
+      if (turn !== active) return;
+      // Rendering may finish before the last sample reaches the output device.
+      updatePlayback();
+    };
     source.start(start);
   }
   buffered.length = 0;
@@ -147,6 +154,16 @@ function audioOutputTime() {
   const {contextTime, performanceTime} = audio.getOutputTimestamp();
   if (!performanceTime) return audio.currentTime;
   return Math.min(audio.currentTime, contextTime + (performance.now() - performanceTime) / 1000);
+}
+
+function updatePlayback() {
+  clearTimeout(outputTimer);
+  if (!playing.size) return;
+  drawPlayingMedia();
+  const first = playing.values().next().value;
+  if (first && first.end <= audio.currentTime) {
+    outputTimer = setTimeout(updatePlayback, Math.max(4, (first.end - audioOutputTime()) * 1000));
+  }
 }
 
 function drawPlayingMedia() {

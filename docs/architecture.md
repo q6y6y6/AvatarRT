@@ -25,7 +25,7 @@ docs/               部署与模型接入文档
 - 对话适配器逐段返回文本，语音适配器产出 22,050 Hz 单声道 16 位小端 PCM。会话按句请求人物画面，把每帧 JPEG 与相同时间段的 PCM 成对交付。
 - [会话核心](../avatarrt/session.py) 为每个连接维护活动轮次，在取消后拒收迟到的推理结果，并在播放确认后保存最近八轮问答。关闭会话时会主动关闭支持 `aclose()` 的迭代器，最多等待一秒。异步适配器负责响应取消并释放本轮资源。
 - 服务入口组装适配器，通过 WebSocket 传递问题、控制指令和媒体。流式对话适配器管理生成请求、句段交付和取消。[服务入口](../avatarrt/__main__.py) · [流式对话适配器](../avatarrt/adapters/dialogue/http_dialogue.py)
-- [浏览器播放](../avatarrt/web/app.js) 用 Web Audio 调度 PCM，并按同一播放时钟绘制对应画面。起播和断供后会累计约 320 毫秒音画再播放。浏览器回报播放位置，会话最多预送一秒音画。待机时浏览器缓存原片帧，按 25 fps 正放、倒放，等待回复时继续循环。首个说话帧根据待机位置和已用生成时间估算。浏览器用约 100 毫秒淡化切换时的姿态差异。播毕或打断后从实际显示的位置继续待机，打断时立即停止旧音并清空旧轮缓冲。
+- [浏览器播放](../avatarrt/web/app.js) 用 Web Audio 调度 PCM，并按同一播放时钟绘制对应画面。起播和断供后会累计约 320 毫秒音画再播放。音频输出推进时浏览器回报播放位置，后台标签页暂停绘制时也能继续播报，会话最多预送一秒音画。待机时浏览器缓存原片帧，按 25 fps 正放、倒放，等待回复时继续循环。首个说话帧根据待机位置和已用生成时间估算。浏览器用约 100 毫秒淡化切换时的姿态差异。播毕或打断后从实际显示的位置继续待机，打断时立即停止旧音并清空旧轮缓冲。
 
 模块装配参考 OpenAvatarChat 的 handler 机制，回复音频同时供播放与人物驱动的路径参考 LiveTalking。[OpenAvatarChat](https://github.com/HumanAIGC-Engineering/OpenAvatarChat) · [LiveTalking](https://github.com/lipku/LiveTalking)
 
@@ -40,7 +40,7 @@ docs/               部署与模型接入文档
 
 ```sh
 python -m unittest discover -s tests -v
-node --test tests/test_idle_loop.mjs
+node --test tests/*.mjs
 ```
 
 测试覆盖轮次历史、样本偏移、适配器替换、迟到媒体和转写、语音切段、音频重采样、人物帧顺序、请求取消及错误后的下一轮恢复。

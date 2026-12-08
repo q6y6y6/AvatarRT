@@ -56,6 +56,21 @@ class VoiceInputTests(unittest.IsolatedAsyncioTestCase):
              "speaking", "recognizing", "transcript"],
         )
 
+    async def test_blank_transcript_recovers_on_same_capture(self):
+        class Recognizer:
+            results = iter(["  \t", " 下一句 "])
+
+            async def transcribe(self, samples):
+                return next(self.results)
+
+        capture = await self.setup_capture(Recognizer())
+        await self.speak(capture)
+        await capture.task
+        self.assertEqual(self.messages[-1]["state"], "error")
+        await self.speak(capture)
+        await capture.task
+        self.assertEqual(capture.take_transcript(1, capture.revision), "下一句")
+
     async def test_discard_late_transcript_after_stop_and_restart(self):
         started, release = asyncio.Event(), asyncio.Event()
 

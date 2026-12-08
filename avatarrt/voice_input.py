@@ -119,7 +119,7 @@ class VoiceInput:
 
     async def _transcribe(self, samples, revision):
         try:
-            text = await self.recognizer.transcribe(samples)
+            text = (await self.recognizer.transcribe(samples)).strip()
         except Exception:
             logger.exception("Speech recognition failed")
             if revision == self.revision:

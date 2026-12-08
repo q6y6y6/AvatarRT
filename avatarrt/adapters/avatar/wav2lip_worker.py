@@ -7,6 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
@@ -31,9 +32,9 @@ def encode_jpeg(frame):
     raise ValueError("人物画面超出 JPEG 大小限制")
 
 
-def read_video(path):
+def cache_video(path, directory):
     video = cv2.VideoCapture(str(path))
-    frames = []
+    count = 0
     try:
         if abs(video.get(cv2.CAP_PROP_FPS) - AVATAR_FPS) > 0.1:
             raise ValueError("人物视频需要 25 fps")
@@ -45,16 +46,17 @@ def read_video(path):
             scale = min(1280 / width, 720 / height, 1)
             if scale < 1:
                 frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-            frames.append(frame)
+            (directory / f"{count}.jpg").write_bytes(encode_jpeg(frame))
+            count += 1
     finally:
         video.release()
-    if not frames:
+    if not count:
         raise ValueError(f"无法解码人物视频：{path}")
-    return frames
+    return count
 
 
 class Wav2LipRenderer:
-    def __init__(self, video, weights, engine_root, detector_weights):
+    def __init__(self, video, weights, engine_root, detector_weights, directory):
         if not torch.backends.mps.is_available():
             raise RuntimeError("当前进程无法访问 Metal MPS")
         for path in (video, weights, detector_weights):
@@ -69,8 +71,9 @@ class Wav2LipRenderer:
         from avatars.wav2lip.models import Wav2Lip
 
         self.melspectrogram = melspectrogram
-        self.frames = read_video(video)
-        self.boxes, self.faces = self.prepare_faces(SFDDetector(
+        self.directory = directory
+        self.frame_count = cache_video(video, directory)
+        self.boxes = self.detect_faces(SFDDetector(
             "cpu", path_to_detector=str(detector_weights)))
 
         checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
@@ -80,26 +83,36 @@ class Wav2LipRenderer:
         self.model = self.model.to("mps").eval()
         self.batch(self.features(bytes(MEDIA_FRAME_BYTES * BATCH_SIZE)), 0, 0, BATCH_SIZE)
 
-    def prepare_faces(self, detector):
+    def read_frame(self, index):
+        frame = cv2.imread(str(self.directory / f"{index}.jpg"))
+        if frame is None:
+            raise ValueError(f"无法读取缓存帧 {index}")
+        return frame
+
+    def detect_faces(self, detector):
         boxes = []
-        height, width = self.frames[0].shape[:2]
-        for start in range(0, len(self.frames), BATCH_SIZE):
-            rgb = np.stack([frame[:, :, ::-1] for frame in self.frames[start:start + BATCH_SIZE]])
+        for start in range(0, self.frame_count, BATCH_SIZE):
+            batch = range(start, min(start + BATCH_SIZE, self.frame_count))
+            rgb = np.stack([self.read_frame(i)[:, :, ::-1] for i in batch])
+            height, width = rgb.shape[1:3]
             for candidates in detector.detect_from_batch(rgb):
                 if len(candidates) != 1:
                     raise ValueError(f"第 {len(boxes) + 1} 帧需要一张正脸，检测到 {len(candidates)} 张")
                 x1, y1, x2, y2 = map(int, candidates[0][:4])
                 boxes.append((max(0, x1), max(0, y1), min(width, x2), min(height, y2 + 10)))
-        smooth = [np.rint(np.mean(boxes[max(0, i - 2):i + 3], axis=0)).astype(int)
+        return [np.rint(np.mean(boxes[max(0, i - 2):i + 3], axis=0)).astype(int)
                   for i in range(len(boxes))]
+
+    def face_tensor(self, frames, indices):
         faces = []
-        for frame, (x1, y1, x2, y2) in zip(self.frames, smooth, strict=True):
+        for frame, index in zip(frames, indices, strict=True):
+            x1, y1, x2, y2 = self.boxes[index]
             faces.append(cv2.resize(frame[y1:y2, x1:x2], (FACE_SIZE, FACE_SIZE)))
         faces = np.stack(faces)
         masked = faces.copy()
         masked[:, FACE_SIZE // 2:] = 0
         model_input = np.concatenate((masked, faces), axis=3).transpose(0, 3, 1, 2)
-        return smooth, torch.from_numpy(model_input.astype(np.float32) / 255).to("mps")
+        return torch.from_numpy(model_input.astype(np.float32) / 255).to("mps")
 
     def features(self, pcm):
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
@@ -110,17 +123,18 @@ class Wav2LipRenderer:
     @torch.inference_mode()
     def batch(self, mel, start_frame, first, count):
         positions = range(first, first + count)
-        period = max(1, 2 * (len(self.frames) - 1))
+        period = max(1, 2 * (self.frame_count - 1))
         cycle = [(start_frame + position) % period for position in positions]
         indices = [min(index, period - index) for index in cycle]
         columns = [position * 80 // AVATAR_FPS for position in positions]
         windows = np.stack([mel[:, column:column + 16] for column in columns])
-        prediction = self.model(torch.from_numpy(windows[:, None]).to("mps"), self.faces[indices])
+        frames = [self.read_frame(index) for index in indices]
+        prediction = self.model(torch.from_numpy(windows[:, None]).to("mps"), self.face_tensor(frames, indices))
         patches = prediction.permute(0, 2, 3, 1).mul(255).clamp(0, 255).byte().cpu().numpy()
-        return [encode_jpeg(self.composite(index, patch)) for index, patch in zip(indices, patches)]
+        return [encode_jpeg(self.composite(frame, index, patch))
+                for frame, index, patch in zip(frames, indices, patches, strict=True)]
 
-    def composite(self, index, patch):
-        frame = self.frames[index].copy()
+    def composite(self, frame, index, patch):
         x1, y1, x2, y2 = self.boxes[index]
         area = frame[y1:y2, x1:x2]
         height, width = area.shape[:2]
@@ -138,22 +152,22 @@ def create_app(renderer):
     render_lock = asyncio.Lock()
 
     async def health(_request):
-        return web.json_response({"ready": True, "fps": AVATAR_FPS, "source_frames": len(renderer.frames)})
+        return web.json_response({"ready": True, "fps": AVATAR_FPS, "source_frames": renderer.frame_count})
 
     @lru_cache(maxsize=64)
     def idle_jpeg(index):
-        return encode_jpeg(renderer.frames[index])
+        return (renderer.directory / f"{index}.jpg").read_bytes()
 
     async def idle(request):
         try:
             index = int(request.query.get("frame", "0"))
         except ValueError:
             raise web.HTTPBadRequest(text="无效的待机帧")
-        if not 0 <= index < len(renderer.frames):
+        if not 0 <= index < renderer.frame_count:
             raise web.HTTPNotFound()
         jpeg = await asyncio.to_thread(idle_jpeg, index)
         return web.Response(body=jpeg, content_type="image/jpeg", headers={
-            "Cache-Control": "no-store", "X-Avatar-Frames": str(len(renderer.frames)),
+            "Cache-Control": "no-store", "X-Avatar-Frames": str(renderer.frame_count),
             "X-Avatar-Fps": str(AVATAR_FPS),
         })
 
@@ -202,8 +216,9 @@ if __name__ == "__main__":
     parser.add_argument("--detector-weights", type=Path, required=True)
     parser.add_argument("--port", type=int, default=19184)
     args = parser.parse_args()
-    try:
-        renderer = Wav2LipRenderer(args.video, args.weights, args.engine_root, args.detector_weights)
-    except (FileNotFoundError, ValueError, RuntimeError) as exc:
-        parser.error(str(exc))
-    web.run_app(create_app(renderer), host="127.0.0.1", port=args.port, handler_cancellation=True)
+    with TemporaryDirectory(prefix="avatarrt-frames-") as directory:
+        try:
+            renderer = Wav2LipRenderer(args.video, args.weights, args.engine_root, args.detector_weights, Path(directory))
+        except (FileNotFoundError, ValueError, RuntimeError) as exc:
+            parser.error(str(exc))
+        web.run_app(create_app(renderer), host="127.0.0.1", port=args.port, handler_cancellation=True)

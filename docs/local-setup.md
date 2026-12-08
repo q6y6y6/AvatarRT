@@ -33,7 +33,7 @@ HF_HUB_OFFLINE=1 ../avatarrt-tts-venv/bin/python -m mlx_audio.server \
 
 ## 本机人物驱动
 
-准备一段 25 fps、单人正脸的视频，以及 Wav2Lip256 和 S3FD 检测器权重。`--engine-root` 指向包含 `avatars/wav2lip` 的 LiveTalking 源码根目录。本示例验证的源码版本为 `c7269433a2b6ecebcd9342445d2ecc882c98b0da`。独立的人物服务加载这些模型组件，每次启动时从指定视频重新检测人脸并预热 MPS。[模型源码与权重入口](https://github.com/lipku/LiveTalking/tree/c7269433a2b6ecebcd9342445d2ecc882c98b0da) · [Wav2Lip 使用条款](https://github.com/Rudrabha/Wav2Lip#license-and-citation)
+准备一段 25 fps、单人正脸的视频，以及 Wav2Lip256 和 S3FD 检测器权重。`--engine-root` 指向包含 `avatars/wav2lip` 的 LiveTalking 源码根目录。本示例验证的源码版本为 `c7269433a2b6ecebcd9342445d2ecc882c98b0da`。人物服务在系统临时目录缓存缩放后的 JPEG，运行期间需要保留相应磁盘空间，正常退出时释放。服务按批读取人物帧并加载这些模型组件，每次启动时从指定视频重新检测人脸并预热 MPS。[模型源码与权重入口](https://github.com/lipku/LiveTalking/tree/c7269433a2b6ecebcd9342445d2ecc882c98b0da) · [Wav2Lip 使用条款](https://github.com/Rudrabha/Wav2Lip#license-and-citation)
 
 从 AvatarRT 仓库根目录启动。已经具备下列依赖时，可以直接用现有的模型环境。
 

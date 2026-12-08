@@ -32,14 +32,32 @@ python -m pip install -r requirements-voice.txt
 python -m avatarrt --asr-model-dir /path/to/sensevoice --vad-model /path/to/silero_vad.onnx
 ```
 
+## 本机 Qwen3 对话
+
+在 Apple Silicon Mac 上，可用 MLX-LM 运行已下载的 Qwen3-4B-Instruct-2507 4-bit 模型。安装时使用 MLX-LM 0.32.2。将命令中的模型目录替换为实际路径。[MLX-LM 服务文档](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/SERVER.md)
+
+```sh
+mlx_lm.server --host 127.0.0.1 --port 19190 --model /path/to/qwen3-4b-4bit
+```
+
+在另一个终端启动 AvatarRT。以下配置提供文字和麦克风入口，默认使用 MLX-LM 启动时加载的模型。
+
+```sh
+python -m avatarrt --dialogue openai --port 8766 \
+  --llm-url http://127.0.0.1:19190/v1/chat/completions --llm-model default_model \
+  --asr-model-dir /path/to/sensevoice --vad-model /path/to/silero_vad.onnx
+```
+
+打开 <http://127.0.0.1:8766> 体验模型对话，或打开 `8765` 上的固定回复演示做对照。对话后端接收当前问题和已播放完的会话历史，最多生成 160 tokens，按可朗读的句段交给 TTS。
+
 ## 代码入口
 
 - [模型接口与本地后端](avatarrt/adapters.py) 定义三种能力。对话适配器逐段返回文本，语音适配器产出 22,050 Hz 单声道 16 位小端 PCM，人物驱动为每块音频返回嘴部开合值。本地 TTS 按文本段合成，再分块传输。
 - [会话核心](avatarrt/session.py) 为每个连接维护活动轮次，在取消后拒收迟到的推理结果，并在播放确认后保存最近八轮问答。关闭会话时会主动关闭支持 `aclose()` 的迭代器，最多等待一秒。异步适配器负责响应取消并释放本轮资源。
-- [服务入口](avatarrt/__main__.py) 组装适配器，通过 WebSocket 传递问题、控制指令和媒体。扩展对话后端时，在此处登记名称即可通过启动参数选择。
+- 服务入口组装适配器，通过 WebSocket 传递问题、控制指令和媒体。流式对话适配器管理生成请求、句段交付和取消。[服务入口](avatarrt/__main__.py) · [流式对话适配器](avatarrt/openai_dialogue.py)
 - [浏览器播放](avatarrt/web/app.js) 用 Web Audio 调度 PCM，并按同一播放时钟驱动嘴型。起播和断供后会累计约 160 毫秒音频再播放，收到结束消息后会播放剩余音频。打断时清空缓冲、停止已安排的音源，并按轮次过滤旧消息。
 
-模块装配参考 OpenAvatarChat 的 handler 机制，回复音频同时供播放与人物驱动的路径参考 LiveTalking。两套后端均可独立于这些参考项目运行。[OpenAvatarChat](https://github.com/HumanAIGC-Engineering/OpenAvatarChat) · [LiveTalking](https://github.com/lipku/LiveTalking)
+模块装配参考 OpenAvatarChat 的 handler 机制，回复音频同时供播放与人物驱动的路径参考 LiveTalking。AvatarRT 可以独立运行，模型后端由启动参数选择。[OpenAvatarChat](https://github.com/HumanAIGC-Engineering/OpenAvatarChat) · [LiveTalking](https://github.com/lipku/LiveTalking)
 
 ## 验证
 
@@ -47,4 +65,4 @@ python -m avatarrt --asr-model-dir /path/to/sensevoice --vad-model /path/to/sile
 python -m unittest discover -s tests -v
 ```
 
-测试覆盖轮次历史、样本偏移、适配器替换、迟到音频和转写、语音切段、断连与推理失败恢复。演示头像使用能量驱动的简易动画。
+测试覆盖轮次历史、样本偏移、适配器替换、迟到音频和转写、语音切段、模型请求取消以及断连后的下一轮恢复。演示头像使用能量驱动的简易动画。

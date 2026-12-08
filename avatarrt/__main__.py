@@ -1,18 +1,22 @@
 import argparse
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from aiohttp import WSMsgType, web
+from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 
 from .adapters import Echo, EnergyMouth, LocalSpeech, Scripted
+from .openai_dialogue import OpenAIDialogue
 from .session import Session
 from .voice import LocalVoiceModels, VoiceInput
 
 ASSETS = Path(__file__).with_name("web")
 DIALOGUES = {"scripted": Scripted, "echo": Echo}
+OPENAI_DIALOGUE = web.AppKey("openai_dialogue", OpenAIDialogue)
+DEFAULT_LLM_URL = "http://127.0.0.1:19190/v1/chat/completions"
 
 
-def create_app(mode, voice_models=None):
+def create_app(mode, voice_models=None, *, llm_url=DEFAULT_LLM_URL, llm_model="default_model"):
     async def index(request):
         return web.FileResponse(ASSETS / "index.html")
 
@@ -22,7 +26,8 @@ def create_app(mode, voice_models=None):
             raise web.HTTPForbidden()
         ws = web.WebSocketResponse(max_msg_size=8192, heartbeat=30)
         await ws.prepare(request)
-        session = Session(DIALOGUES[mode](), LocalSpeech(), EnergyMouth(), ws.send_json)
+        dialogue = request.app[OPENAI_DIALOGUE] if mode == "openai" else DIALOGUES[mode]()
+        session = Session(dialogue, LocalSpeech(), EnergyMouth(), ws.send_json)
 
         def interrupt_answer():
             turn = session.active
@@ -95,6 +100,14 @@ def create_app(mode, voice_models=None):
     app.router.add_get("/", index)
     app.router.add_get("/ws", connect)
     app.router.add_static("/assets", ASSETS)
+    if mode == "openai":
+        async def open_llm_client(app):
+            timeout = ClientTimeout(total=90, connect=5, sock_read=30)
+            async with ClientSession(timeout=timeout) as client:
+                app[OPENAI_DIALOGUE] = OpenAIDialogue(client, llm_url, llm_model)
+                yield
+
+        app.cleanup_ctx.append(open_llm_client)
     if voice_models is not None:
         async def close_voice_models(_app):
             voice_models.close()
@@ -105,11 +118,19 @@ def create_app(mode, voice_models=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dialogue", choices=DIALOGUES, default="scripted")
+    parser.add_argument("--dialogue", choices=(*DIALOGUES, "openai"), default="scripted")
+    parser.add_argument("--llm-url", default=DEFAULT_LLM_URL)
+    parser.add_argument("--llm-model", default="default_model")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--asr-model-dir", type=Path)
     parser.add_argument("--vad-model", type=Path)
     args = parser.parse_args()
+    if args.dialogue == "openai":
+        url = urlsplit(args.llm_url)
+        if url.scheme not in ("http", "https") or not url.hostname or url.path in ("", "/"):
+            parser.error("--llm-url 需要完整的 HTTP 或 HTTPS 对话接口地址")
+        if not args.llm_model.strip():
+            parser.error("--llm-model 不能为空")
     if bool(args.asr_model_dir) != bool(args.vad_model):
         parser.error("--asr-model-dir 和 --vad-model 必须同时指定")
     voice_models = None
@@ -120,4 +141,5 @@ if __name__ == "__main__":
             parser.error(f"{exc}。请安装 requirements-voice.txt 中的依赖。")
         except (FileNotFoundError, ValueError) as exc:
             parser.error(str(exc))
-    web.run_app(create_app(args.dialogue, voice_models), host="127.0.0.1", port=args.port)
+    app = create_app(args.dialogue, voice_models, llm_url=args.llm_url, llm_model=args.llm_model)
+    web.run_app(app, host="127.0.0.1", port=args.port)

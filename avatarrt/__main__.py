@@ -17,7 +17,7 @@ HTTP_DIALOGUE = web.AppKey("http_dialogue", HTTPDialogue)
 DEFAULT_LLM_URL = "http://127.0.0.1:19190/v1/chat/completions"
 
 
-def create_app(mode, voice_models=None, *, llm_url=DEFAULT_LLM_URL, llm_model="default_model"):
+def create_app(mode, voice_models, *, llm_url=DEFAULT_LLM_URL, llm_model="default_model"):
     async def index(request):
         return web.FileResponse(ASSETS / "index.html")
 
@@ -36,14 +36,11 @@ def create_app(mode, voice_models=None, *, llm_url=DEFAULT_LLM_URL, llm_model="d
                 session.interrupt(turn)
             return turn
 
-        voice = (VoiceInput(voice_models, ws.send_json, interrupt_answer)
-                 if voice_models is not None else None)
+        voice = VoiceInput(voice_models, ws.send_json, interrupt_answer)
         try:
-            if voice is not None:
-                await ws.send_json({"type": "voice_available"})
             async for msg in ws:
                 try:
-                    if msg.type == WSMsgType.BINARY and voice is not None:
+                    if msg.type == WSMsgType.BINARY:
                         await voice.receive(msg.data)
                         continue
                     if msg.type != WSMsgType.TEXT:
@@ -52,7 +49,7 @@ def create_app(mode, voice_models=None, *, llm_url=DEFAULT_LLM_URL, llm_model="d
                     if not isinstance(data, dict):
                         raise ValueError("无效请求")
                     command = data.get("type")
-                    if voice is not None and command in ("voice_start", "voice_stop"):
+                    if command in ("voice_start", "voice_stop"):
                         capture = data.get("capture")
                         if type(capture) is not int or capture <= 0:
                             raise ValueError("无效收音编号")
@@ -71,10 +68,9 @@ def create_app(mode, voice_models=None, *, llm_url=DEFAULT_LLM_URL, llm_model="d
                             if not isinstance(question, str) or len(question) > 300:
                                 raise ValueError("问题限 300 字")
                             session.start(turn, question)
-                            if voice is not None:
-                                voice.supersede_with_text(turn)
+                            voice.supersede_with_text(turn)
                         else:
-                            if voice is None or not isinstance(voice_ref, dict):
+                            if not isinstance(voice_ref, dict):
                                 raise ValueError("无效语音请求")
                             question = voice.take_transcript(voice_ref.get("capture"),
                                                              voice_ref.get("revision"))
@@ -92,15 +88,18 @@ def create_app(mode, voice_models=None, *, llm_url=DEFAULT_LLM_URL, llm_model="d
                     await ws.close(code=1008, message=b"Invalid request")
                     break
         finally:
-            if voice is not None:
-                voice.stop()
+            voice.stop()
             await session.close()
         return ws
+
+    async def close_voice_models(_app):
+        voice_models.close()
 
     app = web.Application()
     app.router.add_get("/", index)
     app.router.add_get("/ws", connect)
     app.router.add_static("/assets", ASSETS)
+    app.on_cleanup.append(close_voice_models)
     if mode == "http":
         async def open_llm_client(app):
             timeout = ClientTimeout(total=90, connect=5, sock_read=30)
@@ -109,11 +108,6 @@ def create_app(mode, voice_models=None, *, llm_url=DEFAULT_LLM_URL, llm_model="d
                 yield
 
         app.cleanup_ctx.append(open_llm_client)
-    if voice_models is not None:
-        async def close_voice_models(_app):
-            voice_models.close()
-
-        app.on_cleanup.append(close_voice_models)
     return app
 
 
@@ -123,8 +117,10 @@ if __name__ == "__main__":
     parser.add_argument("--llm-url", default=DEFAULT_LLM_URL)
     parser.add_argument("--llm-model", default="default_model")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--asr-model-dir", type=Path)
-    parser.add_argument("--vad-model", type=Path)
+    parser.add_argument("--asr-model-dir", type=Path, required=True,
+                        help="包含 model.int8.onnx 和 tokens.txt 的 SenseVoice 目录")
+    parser.add_argument("--vad-model", type=Path, required=True,
+                        help="silero_vad.onnx 的文件路径")
     args = parser.parse_args()
     if args.dialogue == "http":
         url = urlsplit(args.llm_url)
@@ -132,15 +128,11 @@ if __name__ == "__main__":
             parser.error("--llm-url 需要完整的 HTTP 或 HTTPS 对话接口地址")
         if not args.llm_model.strip():
             parser.error("--llm-model 不能为空")
-    if bool(args.asr_model_dir) != bool(args.vad_model):
-        parser.error("--asr-model-dir 和 --vad-model 必须同时指定")
-    voice_models = None
-    if args.asr_model_dir:
-        try:
-            voice_models = LocalVoiceModels(args.asr_model_dir, args.vad_model)
-        except ModuleNotFoundError as exc:
-            parser.error(f"{exc}。请安装 requirements-voice.txt 中的依赖。")
-        except (FileNotFoundError, ValueError) as exc:
-            parser.error(str(exc))
+    try:
+        voice_models = LocalVoiceModels(args.asr_model_dir, args.vad_model)
+    except ModuleNotFoundError as exc:
+        parser.error(f"{exc}。请安装 requirements.txt 中的依赖。")
+    except (FileNotFoundError, ValueError) as exc:
+        parser.error(str(exc))
     app = create_app(args.dialogue, voice_models, llm_url=args.llm_url, llm_model=args.llm_model)
     web.run_app(app, host="127.0.0.1", port=args.port)

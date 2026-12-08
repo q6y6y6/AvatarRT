@@ -133,7 +133,7 @@ h1 {
   color: #526d5c;
 }
 
-#microphone:not([hidden]) {
+#microphone {
   display: flex;
   align-items: center;
   gap: 8px 12px;

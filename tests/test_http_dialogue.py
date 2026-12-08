@@ -1,7 +1,7 @@
 import asyncio
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
@@ -113,9 +113,14 @@ class HTTPDialogueTests(unittest.IsolatedAsyncioTestCase):
                 yield b"\0\0"
 
         url = await self.upstream(respond)
-        async with TestClient(TestServer(create_app("http", llm_url=url))) as browser:
+        voice_models = Mock()
+        async with TestClient(TestServer(create_app("http", voice_models, llm_url=url))) as browser:
             with patch("avatarrt.__main__.LocalSpeech", TestSpeech):
                 async with browser.ws_connect("/ws") as socket:
+                    await socket.send_json({"type": "voice_start", "capture": 1})
+                    state = await socket.receive_json(timeout=2)
+                    self.assertEqual((state["type"], state["state"], state["capture"]),
+                                     ("voice", "listening", 1))
                     await socket.send_json({"type": "ask", "turn": 1, "text": "你好"})
                     error = await socket.receive_json(timeout=2)
                     self.assertEqual((error["type"], error["turn"]), ("error", 1))
@@ -124,3 +129,4 @@ class HTTPDialogueTests(unittest.IsolatedAsyncioTestCase):
                     events = [await socket.receive_json(timeout=2) for _ in range(3)]
                     self.assertEqual([event["type"] for event in events], ["text", "media", "end"])
                     self.assertEqual(events[0]["text"], "8")
+        voice_models.close.assert_called_once_with()

@@ -1,36 +1,21 @@
 # AvatarRT
 
-AvatarRT 是一个面向实时数字人对话的模块化推理与交互框架。当前版本提供单用户本地浏览器演示：输入文字，浏览器播放合成语音，并按音频能量驱动头像嘴型。点击「打断回答」或发送新问题即可切换轮次。
+AvatarRT 是一个面向实时数字人对话的模块化推理与交互框架。当前版本提供单用户本地浏览器演示。开启麦克风后，用户可以连续用普通话对话，播放中也可以开口打断。浏览器按音频能量驱动头像嘴型。
 
 ## 本机运行
 
-使用 Python 3.12。macOS 使用系统中文音色 Tingting；Linux 后端需要支持普通话的 `espeak-ng` 命令。
+使用 Python 3.12。macOS 使用系统中文音色 Tingting。Linux 后端需要支持普通话的 `espeak-ng` 命令。启动前先准备 SenseVoice Small INT8 的 `model.int8.onnx` 和 `tokens.txt`，以及 Silero 的 `silero_vad.onnx`。[SenseVoice 模型](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html) · [Silero VAD 权重](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx)
 
 ```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m avatarrt
-```
-
-打开 <http://127.0.0.1:8765>，输入任意问题，听到回复后点击「打断回答」，再发送第二个问题。默认对话后端返回两段固定文本，便于重复测试。用下列命令在另一个端口启动回声后端，复用同一个页面、语音适配器和人物驱动：
-
-```sh
-python -m avatarrt --dialogue echo --port 8766
-```
-
-在回声模式下，完整播完两轮即可听到对上一条问题的引用。被打断的回答不会提交到对话历史。
-
-## 持续语音对话
-
-在本机 Edge 打开页面，点击「开启麦克风」并允许访问。说完一句并自然停顿，页面会显示普通话转写并自动提交。播放回答时可以直接开口打断。点击「关闭麦克风」即可释放设备，文字输入仍可用。
-
-先准备 SenseVoice Small INT8 的 `model.int8.onnx` 和 `tokens.txt`，以及 Silero 的 `silero_vad.onnx`，然后指定模型文件路径。麦克风音频在本机内存处理。浏览器请求设备回声消除，并用实际播放信号削弱麦克风中的相关回声。使用 `--dialogue echo` 可以听到对转写内容的复述。[SenseVoice 模型](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html) · [Silero VAD 权重](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx)
-
-```sh
-python -m pip install -r requirements-voice.txt
 python -m avatarrt --asr-model-dir /path/to/sensevoice --vad-model /path/to/silero_vad.onnx
 ```
+
+在本机 Edge 打开 <http://127.0.0.1:8765>，点击「开启麦克风」并允许访问。说完一句后自然停顿，页面会显示普通话转写并自动提交。播放中可以开口打断，点击「关闭麦克风」可释放设备。
+
+默认对话后端返回两段固定文本，便于验证播放和打断。启动命令加上 `--dialogue echo` 可以听到对转写内容的复述。麦克风音频在本机内存处理，浏览器结合设备回声消除与播放信号处理麦克风中的回声。
 
 ## 本机 Qwen3 对话
 
@@ -40,7 +25,7 @@ python -m avatarrt --asr-model-dir /path/to/sensevoice --vad-model /path/to/sile
 mlx_lm.server --host 127.0.0.1 --port 19190 --model /path/to/qwen3-4b-4bit
 ```
 
-在另一个终端启动 AvatarRT。以下配置提供文字和麦克风入口，默认使用 MLX-LM 启动时加载的模型。
+在另一个终端启动 AvatarRT。以下配置使用 MLX-LM 启动时加载的模型处理对话。
 
 ```sh
 python -m avatarrt --dialogue http --port 8766 \

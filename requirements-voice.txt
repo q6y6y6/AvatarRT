@@ -1,3 +1,0 @@
--r requirements.txt
-numpy>=1.26,<3
-sherpa-onnx==2.0.1

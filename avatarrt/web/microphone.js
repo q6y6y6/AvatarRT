@@ -7,7 +7,6 @@ const statuses = {
 };
 
 export function setupMicrophone(ws, getAudio, onVoiceEvent) {
-  const panel = document.getElementById("microphone");
   const button = document.getElementById("mic-toggle");
   const status = document.getElementById("mic-status");
   let current = null;
@@ -90,6 +89,7 @@ export function setupMicrophone(ws, getAudio, onVoiceEvent) {
   }
 
   button.onclick = () => current ? stop() : void start();
+  ws.addEventListener("open", () => { button.disabled = false; });
   ws.addEventListener("close", () => {
     stop("连接已断开");
     button.disabled = true;
@@ -97,10 +97,6 @@ export function setupMicrophone(ws, getAudio, onVoiceEvent) {
   window.addEventListener("pagehide", () => stop());
 
   return message => {
-    if (message.type === "voice_available") {
-      panel.hidden = false;
-      return true;
-    }
     if (message.type !== "voice") return false;
     if (current?.id === message.capture) {
       status.textContent = message.state === "error" ? message.text : statuses[message.state];

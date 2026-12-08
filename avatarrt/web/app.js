@@ -1,10 +1,22 @@
+import { setupMicrophone } from "./microphone.js";
+
 const $ = id => document.getElementById(id);
 const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws");
 const prerollSeconds = 0.16;
-let audio, active = 0, sequence = 0, nextTime = 0, ended = false, response;
+let audio, playback, active = 0, sequence = 0, manualTurn = 0;
+let nextTime = 0, ended = false, response;
 const playing = new Map();
 const buffered = [];
 let bufferedSeconds = 0;
+
+function getAudio() {
+  if (!audio) {
+    audio = new AudioContext();
+    playback = audio.createGain();
+    playback.connect(audio.destination);
+  }
+  return {context: audio, playback};
+}
 
 function reset(status) {
   active = 0;
@@ -65,7 +77,7 @@ function scheduleBufferedAudio() {
   for (const {buffer, mouth} of buffered) {
     const source = audio.createBufferSource();
     source.buffer = buffer;
-    source.connect(audio.destination);
+    source.connect(playback);
     const start = nextTime;
     nextTime += buffer.duration;
     playing.set(source, {start, end: nextTime, mouth});
@@ -95,10 +107,20 @@ function animate() {
 }
 animate();
 
+const handleVoiceMessage = setupMicrophone(ws, getAudio, message => {
+  if (message.state === "transcript" && message.manual_turn === manualTurn) {
+    const {capture, revision, text} = message;
+    void submitQuestion(text, {capture, revision});
+  }
+});
 ws.onopen = () => { $("ask").disabled = false; reset("就绪"); };
 ws.onclose = () => { $("ask").disabled = true; reset("连接已关闭，请刷新页面"); };
 ws.onmessage = event => {
   const msg = JSON.parse(event.data);
+  if (msg.type === "voice" && msg.state === "speaking" && active && msg.stopped_turn === active) {
+    reset("已被插话打断");
+  }
+  if (handleVoiceMessage(msg)) return;
   if (!active || msg.turn !== active) return;
   if (msg.type === "text") response.appendData(msg.text);
   if (msg.type === "media") bufferAudio(msg);
@@ -115,23 +137,32 @@ $("stop").onclick = () => {
   reset("已打断");
 };
 
-document.querySelector("form").onsubmit = async event => {
-  event.preventDefault();
-  const question = $("question").value.trim();
+async function submitQuestion(question, voice) {
   if (!question || ws.readyState !== WebSocket.OPEN) return;
   if (active) $("stop").click();
   const turn = ++sequence;
+  if (!voice) {
+    manualTurn = turn;
+    $("question").value = "";
+  }
   active = turn;
   $("stop").disabled = false;
   $("status").textContent = "正在准备回答";
-  $("question").value = "";
-  addLine("你", question);
+  addLine(voice ? "你 · 语音" : "你", question);
   response = addLine("AvatarRT", "");
   try {
-    audio ??= new AudioContext();
-    await audio.resume();
-    if (turn === active) ws.send(JSON.stringify({type: "ask", turn, text: question}));
+    const {context} = getAudio();
+    if (context.state !== "running") await context.resume();
+    if (turn === active && ws.readyState === WebSocket.OPEN) {
+      const input = voice ? {voice} : {text: question};
+      ws.send(JSON.stringify({type: "ask", turn, ...input}));
+    }
   } catch (error) {
     if (turn === active) reset("音频启动失败 · " + error.message);
   }
+}
+
+document.querySelector("form").onsubmit = event => {
+  event.preventDefault();
+  void submitQuestion($("question").value.trim());
 };

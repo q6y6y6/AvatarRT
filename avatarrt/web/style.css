@@ -133,6 +133,19 @@ h1 {
   color: #526d5c;
 }
 
+#microphone:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+#mic-status {
+  font-size: 14px;
+  color: #506659;
+}
+
 form {
   margin-top: 20px;
 }

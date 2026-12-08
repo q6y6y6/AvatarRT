@@ -21,6 +21,17 @@ python -m avatarrt --dialogue echo --port 8766
 
 在回声模式下，完整播完两轮即可听到对上一条问题的引用。被打断的回答不会提交到对话历史。
 
+## 持续语音对话
+
+在本机 Edge 打开页面，点击「开启麦克风」并允许访问。说完一句并自然停顿，页面会显示普通话转写并自动提交。播放回答时可以直接开口打断。点击「关闭麦克风」即可释放设备，文字输入仍可用。
+
+先准备 SenseVoice Small INT8 的 `model.int8.onnx` 和 `tokens.txt`，以及 Silero 的 `silero_vad.onnx`，然后指定模型文件路径。麦克风音频在本机内存处理。浏览器请求设备回声消除，并用实际播放信号削弱麦克风中的相关回声。使用 `--dialogue echo` 可以听到对转写内容的复述。[SenseVoice 模型](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html) · [Silero VAD 权重](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx)
+
+```sh
+python -m pip install -r requirements-voice.txt
+python -m avatarrt --asr-model-dir /path/to/sensevoice --vad-model /path/to/silero_vad.onnx
+```
+
 ## 代码入口
 
 - [模型接口与本地后端](avatarrt/adapters.py) 定义三种能力。对话适配器逐段返回文本，语音适配器产出 22,050 Hz 单声道 16 位小端 PCM，人物驱动为每块音频返回嘴部开合值。本地 TTS 按文本段合成，再分块传输。
@@ -36,4 +47,4 @@ python -m avatarrt --dialogue echo --port 8766
 python -m unittest discover -s tests -v
 ```
 
-测试覆盖轮次历史、样本偏移、适配器替换、取消时迟到的音频、连接中断与模型错误后的恢复。当前输入为文字，演示头像使用能量驱动的简易动画。
+测试覆盖轮次历史、样本偏移、适配器替换、迟到音频和转写、语音切段、断连与推理失败恢复。演示头像使用能量驱动的简易动画。

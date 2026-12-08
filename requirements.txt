@@ -1,3 +1,4 @@
 aiohttp>=3.11,<4
 numpy>=1.26,<3
 sherpa-onnx==2.0.1
+soxr>=1.0,<2

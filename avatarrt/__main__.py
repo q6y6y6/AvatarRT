@@ -8,16 +8,19 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from .adapters import Echo, EnergyMouth, LocalSpeech, Scripted
 from .adapters.asr.sensevoice import LocalVoiceModels
 from .adapters.dialogue.http_dialogue import HTTPDialogue
+from .adapters.tts.http_speech import HTTPSpeech
 from .session import Session
 from .voice_input import VoiceInput
 
 ASSETS = Path(__file__).with_name("web")
 DIALOGUES = {"scripted": Scripted, "echo": Echo}
 HTTP_DIALOGUE = web.AppKey("http_dialogue", HTTPDialogue)
+HTTP_SPEECH = web.AppKey("http_speech", HTTPSpeech)
 DEFAULT_LLM_URL = "http://127.0.0.1:19190/v1/chat/completions"
 
 
-def create_app(mode, voice_models, *, llm_url=DEFAULT_LLM_URL, llm_model="default_model"):
+def create_app(mode, voice_models, *, llm_url=DEFAULT_LLM_URL, llm_model="default_model",
+               tts="system", tts_url="", tts_model="", tts_voice=""):
     async def index(request):
         return web.FileResponse(ASSETS / "index.html")
 
@@ -28,7 +31,8 @@ def create_app(mode, voice_models, *, llm_url=DEFAULT_LLM_URL, llm_model="defaul
         ws = web.WebSocketResponse(max_msg_size=8192, heartbeat=30)
         await ws.prepare(request)
         dialogue = request.app[HTTP_DIALOGUE] if mode == "http" else DIALOGUES[mode]()
-        session = Session(dialogue, LocalSpeech(), EnergyMouth(), ws.send_json)
+        speech = request.app[HTTP_SPEECH] if tts == "http" else LocalSpeech()
+        session = Session(dialogue, speech, EnergyMouth(), ws.send_json)
 
         def interrupt_answer():
             turn = session.active
@@ -100,15 +104,29 @@ def create_app(mode, voice_models, *, llm_url=DEFAULT_LLM_URL, llm_model="defaul
     app.router.add_get("/ws", connect)
     app.router.add_static("/assets", ASSETS)
     app.on_cleanup.append(close_voice_models)
-    if mode == "http":
-        async def open_llm_client(app):
+    if mode == "http" or tts == "http":
+        async def open_model_client(app):
             timeout = ClientTimeout(total=90, connect=5, sock_read=30)
             async with ClientSession(timeout=timeout) as client:
-                app[HTTP_DIALOGUE] = HTTPDialogue(client, llm_url, llm_model)
+                if mode == "http":
+                    app[HTTP_DIALOGUE] = HTTPDialogue(client, llm_url, llm_model)
+                if tts == "http":
+                    app[HTTP_SPEECH] = HTTPSpeech(client, tts_url, tts_model, tts_voice)
                 yield
 
-        app.cleanup_ctx.append(open_llm_client)
+        app.cleanup_ctx.append(open_model_client)
     return app
+
+
+def validate_endpoint(parser, flag, value):
+    try:
+        url = urlsplit(value)
+        if (url.scheme in ("http", "https") and url.hostname and url.port != 0
+                and url.path not in ("", "/")):
+            return
+    except ValueError:
+        pass
+    parser.error(f"{flag} 需要完整的 HTTP 或 HTTPS 接口地址")
 
 
 if __name__ == "__main__":
@@ -116,6 +134,10 @@ if __name__ == "__main__":
     parser.add_argument("--dialogue", choices=(*DIALOGUES, "http"), default="scripted")
     parser.add_argument("--llm-url", default=DEFAULT_LLM_URL)
     parser.add_argument("--llm-model", default="default_model")
+    parser.add_argument("--tts", choices=("system", "http"), default="system")
+    parser.add_argument("--tts-url", default="", help="完整的 HTTP 语音合成接口地址")
+    parser.add_argument("--tts-model", default="", help="语音合成服务使用的模型名或路径")
+    parser.add_argument("--tts-voice", default="", help="语音合成服务使用的音色")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--asr-model-dir", type=Path, required=True,
                         help="包含 model.int8.onnx 和 tokens.txt 的 SenseVoice 目录")
@@ -123,16 +145,19 @@ if __name__ == "__main__":
                         help="silero_vad.onnx 的文件路径")
     args = parser.parse_args()
     if args.dialogue == "http":
-        url = urlsplit(args.llm_url)
-        if url.scheme not in ("http", "https") or not url.hostname or url.path in ("", "/"):
-            parser.error("--llm-url 需要完整的 HTTP 或 HTTPS 对话接口地址")
+        validate_endpoint(parser, "--llm-url", args.llm_url)
         if not args.llm_model.strip():
             parser.error("--llm-model 不能为空")
+    if args.tts == "http":
+        validate_endpoint(parser, "--tts-url", args.tts_url)
+        if not args.tts_model.strip() or not args.tts_voice.strip():
+            parser.error("--tts http 需要指定 --tts-model 和 --tts-voice")
     try:
         voice_models = LocalVoiceModels(args.asr_model_dir, args.vad_model)
     except ModuleNotFoundError as exc:
         parser.error(f"{exc}。请安装 requirements.txt 中的依赖。")
     except (FileNotFoundError, ValueError) as exc:
         parser.error(str(exc))
-    app = create_app(args.dialogue, voice_models, llm_url=args.llm_url, llm_model=args.llm_model)
+    app = create_app(args.dialogue, voice_models, llm_url=args.llm_url, llm_model=args.llm_model,
+                     tts=args.tts, tts_url=args.tts_url, tts_model=args.tts_model, tts_voice=args.tts_voice)
     web.run_app(app, host="127.0.0.1", port=args.port)

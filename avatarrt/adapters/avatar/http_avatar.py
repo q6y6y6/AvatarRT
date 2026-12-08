@@ -1,0 +1,69 @@
+"""Read JPEG frames from an independent avatar renderer."""
+import base64
+import binascii
+import json
+from collections.abc import AsyncIterator
+
+import aiohttp
+
+from ..contracts import MAX_JPEG_BYTES
+
+RENDER_TIMEOUT = aiohttp.ClientTimeout(total=120, connect=3, sock_read=15)
+POSTER_TIMEOUT = aiohttp.ClientTimeout(total=3)
+
+
+def decode_jpeg(value: str) -> bytes:
+    jpeg = base64.b64decode(value, validate=True)
+    if (len(jpeg) > MAX_JPEG_BYTES
+            or not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9")):
+        raise ValueError("JPEG 格式无效")
+    return jpeg
+
+
+class HTTPAvatar:
+    def __init__(self, client: aiohttp.ClientSession, url: str):
+        self.client = client
+        self.url = url.rstrip("/")
+
+    async def poster(self) -> bytes:
+        async with self.client.get(f"{self.url}/idle.jpg", timeout=POSTER_TIMEOUT,
+                                   allow_redirects=False) as response:
+            if response.status != 200 or response.content_type != "image/jpeg":
+                raise ValueError("人物驱动服务未提供待机画面")
+            poster = bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                if len(poster) + len(chunk) > MAX_JPEG_BYTES:
+                    raise ValueError("待机画面过大")
+                poster.extend(chunk)
+            if not poster.startswith(b"\xff\xd8") or not poster.endswith(b"\xff\xd9"):
+                raise ValueError("待机画面格式无效")
+            return bytes(poster)
+
+    async def render(self, pcm: bytes, start_frame: int) -> AsyncIterator[bytes]:
+        try:
+            async with self.client.post(
+                f"{self.url}/render", params={"start_frame": start_frame}, data=pcm,
+                headers={"Content-Type": "application/octet-stream"}, timeout=RENDER_TIMEOUT,
+                allow_redirects=False, read_bufsize=MAX_JPEG_BYTES * 2,
+            ) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"人物驱动服务返回 HTTP {response.status}")
+                if response.content_type != "application/x-ndjson":
+                    raise RuntimeError("人物驱动服务未返回视频帧流")
+                expected = 0
+                async for line in response.content:
+                    event = json.loads(line)
+                    kind = event["type"]
+                    if kind == "done" and event["frames"] == expected:
+                        return
+                    if kind != "frame" or event["index"] != expected:
+                        raise ValueError("视频帧顺序或结束标记无效")
+                    yield decode_jpeg(event["jpeg"])
+                    expected += 1
+        except TimeoutError as exc:
+            raise RuntimeError("人物驱动服务响应超时，请重试") from exc
+        except aiohttp.ClientError as exc:
+            raise RuntimeError("人物驱动服务连接中断或不可用，请重试") from exc
+        except (ValueError, TypeError, KeyError, binascii.Error) as exc:
+            raise RuntimeError("人物驱动服务返回无效视频帧") from exc
+        raise RuntimeError("人物驱动服务提前结束，请重试")

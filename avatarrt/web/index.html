@@ -6,7 +6,9 @@
 <link rel="stylesheet" href="/assets/style.css">
 <header><strong>Avatar<span>RT</span></strong><small>本地语音会话</small></header>
 <main>
-  <section class="stage" aria-label="数字人"><div class="head"><div class="visor"><i></i><i></i></div><div id="mouth"></div></div><div class="shadow"></div></section>
+  <section class="stage" aria-label="数字人">
+    <canvas id="avatar-frame" width="640" height="360" aria-label="人物画面" role="img"></canvas>
+  </section>
   <section class="panel">
     <p id="status" role="status">正在连接</p>
     <h1>数字人对话</h1>

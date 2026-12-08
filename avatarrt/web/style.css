@@ -43,61 +43,20 @@ main {
 }
 
 .stage {
-  background: radial-gradient(ellipse at 45% 33%,#c0ead4,#81b3a1 72%,#589084);
+  background: #20322d;
   border-radius: 20px;
-  position: relative;
-  min-height: 420px;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  align-self: start;
   display: grid;
   place-items: center;
 }
 
-.head {
-  z-index: 1;
-  width: 52%;
-  aspect-ratio: 1.25;
-  border-radius: 38% 38% 42% 42%;
-  background: linear-gradient(135deg,#fafbed,#dfe8d7 60%,#a2baae);
-  box-shadow: inset -6px -9px 16px #89a59a;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 9%;
-}
-
-.visor {
-  width: 70%;
-  height: 35%;
-  background: #1f3c39;
-  border-radius: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: space-evenly;
-}
-
-.visor i {
-  background: #abebc4;
-  border-radius: 20px;
-  width: 12%;
-  height: 34%;
-}
-
-#mouth {
-  width: 19%;
-  height: 5%;
-  border-radius: 100%;
-  background: #36534b;
-  transform-origin: center;
-}
-
-.shadow {
-  position: absolute;
-  top: 73%;
-  width: 34%;
-  height: 4%;
-  background: #456e5d55;
-  border-radius: 100%;
-  filter: blur(7px);
+#avatar-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 .panel {
@@ -198,12 +157,6 @@ button:disabled {
     grid-template-columns: 1fr;
     padding: 20px;
     gap: 18px;
-  }
-  .stage {
-    min-height: 220px;
-  }
-  .head {
-    max-width: 165px;
   }
   #conversation {
     height: 145px;

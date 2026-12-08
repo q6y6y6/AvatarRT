@@ -1,8 +1,10 @@
 import asyncio
+import base64
 import unittest
 from unittest.mock import patch
 
-from avatarrt.adapters import EnergyMouth
+from avatar_fixture import FRAME_BYTES, JPEG, FixtureAvatar
+
 from avatarrt.session import Session
 
 
@@ -13,18 +15,19 @@ class FixtureDialogue:
 
 class FixtureSpeech:
     async def synthesize(self, text):
-        yield b"\x00\x40" * 160
+        yield b"\x00\x40" * (FRAME_BYTES // 2)
         yield b"\x00\x00" * 32
 
 
 class SessionTests(unittest.IsolatedAsyncioTestCase):
-    def setup_session(self, dialogue=None, speech=None):
+    def setup_session(self, dialogue=None, speech=None, avatar=None):
         self.events = []
 
         async def send(event):
             self.events.append(event)
 
-        self.session = Session(dialogue or FixtureDialogue(), speech or FixtureSpeech(), EnergyMouth(), send)
+        self.session = Session(dialogue or FixtureDialogue(), speech or FixtureSpeech(),
+                               avatar or FixtureAvatar(), send)
         self.addAsyncCleanup(self.session.close)
         return self.session
 
@@ -33,8 +36,9 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         session.start(1, "你好")
         await session.task
         media = [e for e in self.events if e["type"] == "media"]
-        self.assertEqual([e["offset"] for e in media], [0, 160])
-        self.assertEqual([e["mouth"] for e in media], [1, 0])
+        self.assertEqual([e["offset"] for e in media], [0, 882])
+        self.assertEqual([len(base64.b64decode(e["pcm"])) for e in media], [FRAME_BYTES, 64])
+        self.assertEqual([base64.b64decode(e["jpeg"]) for e in media], [JPEG, JPEG])
         self.assertEqual(session.history, [])
         session.played(1)
         session.played(1)
@@ -71,6 +75,87 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         session.played(2)
         self.assertEqual(session.history, [("新问题", "你说的是，新问题")])
 
+    async def test_late_video_after_interruption_and_batch_recovery(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        class DelayedAvatar(FixtureAvatar):
+            async def render(self, pcm, start_frame):
+                if not entered.is_set():
+                    yield JPEG
+                    entered.set()
+                    try:
+                        await release.wait()
+                    except asyncio.CancelledError:
+                        await release.wait()
+                    yield JPEG
+                else:
+                    async for frame in super().render(pcm, start_frame):
+                        yield frame
+
+        session = self.setup_session(avatar=DelayedAvatar())
+        session.start(1, "旧问题")
+        old = session.task
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            session.start(2, "新问题")
+            release.set()
+            await asyncio.gather(old, session.task)
+            self.assertEqual([e["turn"] for e in self.events if e["type"] == "media"], [1, 2, 2])
+            self.assertEqual(self.events[-1]["type"], "end")
+        finally:
+            release.set()
+
+    async def test_short_video_fails_the_turn(self):
+        class ShortAvatar:
+            async def render(self, pcm, start_frame):
+                yield JPEG
+
+        session = self.setup_session(avatar=ShortAvatar())
+        session.start(1, "你好")
+        await session.task
+        self.assertEqual([e["type"] for e in self.events], ["text", "media", "error"])
+        self.assertIn("提前结束", self.events[-1]["text"])
+        self.assertEqual(session.history, [])
+
+    async def test_source_frame_cursor_continues_across_phrases(self):
+        offsets = []
+
+        class TwoPhrases:
+            async def reply(self, question, history):
+                yield "第一句。"
+                yield "第二句。"
+
+        class RecordingAvatar(FixtureAvatar):
+            async def render(self, pcm, start_frame):
+                offsets.append(start_frame)
+                async for frame in super().render(pcm, start_frame):
+                    yield frame
+
+        session = self.setup_session(TwoPhrases(), avatar=RecordingAvatar())
+        session.start(1, "你好")
+        await session.task
+        self.assertEqual(offsets, [0, 2])
+        self.assertEqual([e["offset"] for e in self.events if e["type"] == "media"],
+                         [0, 882, 914, 1796])
+
+    async def test_media_waits_for_browser_playback_progress(self):
+        class LongSpeech:
+            async def synthesize(self, text):
+                yield b"\x00" * (FRAME_BYTES * 26)
+
+        session = self.setup_session(speech=LongSpeech())
+        session.start(1, "一段回答")
+        await asyncio.sleep(0)
+        self.assertEqual(sum(e["type"] == "media" for e in self.events), 25)
+        session.media_progress(0, 882)
+        session.media_progress(1, 30000)
+        await asyncio.sleep(0)
+        self.assertFalse(session.task.done())
+        session.media_progress(1, 882)
+        await asyncio.wait_for(session.task, 1)
+        self.assertEqual(sum(e["type"] == "media" for e in self.events), 26)
+        self.assertEqual(self.events[-1]["type"], "end")
+
     async def test_dialogue_replacement(self):
         class FixedDialogue:
             async def reply(self, question, history):
@@ -105,7 +190,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             calls.append(event["type"])
             raise ConnectionResetError
 
-        session = Session(FixtureDialogue(), FixtureSpeech(), EnergyMouth(), disconnected)
+        session = Session(FixtureDialogue(), FixtureSpeech(), FixtureAvatar(), disconnected)
         session.start(1, "你好")
         with self.assertRaises(asyncio.CancelledError):
             await session.task
@@ -139,7 +224,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 sending.set()
                 await asyncio.Future()
 
-        session = Session(Dialogue(), Speech(), EnergyMouth(), send)
+        session = Session(Dialogue(), Speech(), FixtureAvatar(), send)
         self.addAsyncCleanup(session.close)
         session.start(1, "你好")
         await asyncio.wait_for(sending.wait(), 1)

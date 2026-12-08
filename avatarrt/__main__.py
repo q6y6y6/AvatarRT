@@ -5,10 +5,11 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
-from .adapters import EnergyMouth, Recognizer, VoiceActivityDetector
+from .adapters import Recognizer, VoiceActivityDetector
 from .adapters.asr.sensevoice import SenseVoice
+from .adapters.avatar.http_avatar import HTTPAvatar
 from .adapters.dialogue.http_dialogue import HTTPDialogue
 from .adapters.tts.http_speech import HTTPSpeech
 from .adapters.vad.silero import Silero, validate_silero_model
@@ -18,13 +19,23 @@ from .voice_input import VoiceInput
 ASSETS = Path(__file__).with_name("web")
 HTTP_DIALOGUE = web.AppKey("http_dialogue", HTTPDialogue)
 HTTP_SPEECH = web.AppKey("http_speech", HTTPSpeech)
+HTTP_AVATAR = web.AppKey("http_avatar", HTTPAvatar)
 DEFAULT_LLM_URL = "http://127.0.0.1:19190/v1/chat/completions"
 
 
 def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActivityDetector], *,
-               llm_url=DEFAULT_LLM_URL, llm_model="default_model", tts_url, tts_model, tts_voice):
+               llm_url=DEFAULT_LLM_URL, llm_model="default_model", tts_url, tts_model, tts_voice,
+               avatar_url):
     async def index(request):
         return web.FileResponse(ASSETS / "index.html")
+
+    async def avatar_poster(request):
+        try:
+            poster = await request.app[HTTP_AVATAR].poster()
+        except (ClientError, TimeoutError, ValueError) as exc:
+            raise web.HTTPBadGateway(text="人物待机画面暂不可用") from exc
+        return web.Response(body=poster, content_type="image/jpeg",
+                            headers={"Cache-Control": "no-store"})
 
     async def connect(request):
         origin = request.headers.get("Origin")
@@ -33,7 +44,7 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
         ws = web.WebSocketResponse(max_msg_size=8192, heartbeat=30)
         await ws.prepare(request)
         session = Session(request.app[HTTP_DIALOGUE], request.app[HTTP_SPEECH],
-                          EnergyMouth(), ws.send_json)
+                          request.app[HTTP_AVATAR], ws.send_json)
 
         def interrupt_answer():
             turn = session.active
@@ -87,6 +98,11 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
                         session.interrupt(turn)
                     elif command == "played":
                         session.played(turn)
+                    elif command == "media_progress":
+                        offset = data.get("offset")
+                        if type(offset) is not int:
+                            raise ValueError("无效播放位置")
+                        session.media_progress(turn, offset)
                     else:
                         raise ValueError("未知指令")
                 except ValueError:
@@ -103,23 +119,25 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
             async with ClientSession(timeout=timeout) as client:
                 app[HTTP_DIALOGUE] = HTTPDialogue(client, llm_url, llm_model)
                 app[HTTP_SPEECH] = HTTPSpeech(client, tts_url, tts_model, tts_voice)
+                app[HTTP_AVATAR] = HTTPAvatar(client, avatar_url)
                 yield
         finally:
             recognizer.close()
 
     app = web.Application()
     app.router.add_get("/", index)
+    app.router.add_get("/avatar/idle.jpg", avatar_poster)
     app.router.add_get("/ws", connect)
     app.router.add_static("/assets", ASSETS)
     app.cleanup_ctx.append(open_model_client)
     return app
 
 
-def validate_endpoint(parser, flag, value):
+def validate_endpoint(parser, flag, value, *, base=False):
     try:
         url = urlsplit(value)
-        if (url.scheme in ("http", "https") and url.hostname and url.port != 0
-                and url.path not in ("", "/")):
+        valid_location = not (url.query or url.fragment) if base else url.path not in ("", "/")
+        if url.scheme in ("http", "https") and url.hostname and url.port != 0 and valid_location:
             return
     except ValueError:
         pass
@@ -133,6 +151,7 @@ if __name__ == "__main__":
     parser.add_argument("--tts-url", required=True, help="完整的 HTTP 语音合成接口地址")
     parser.add_argument("--tts-model", required=True, help="语音合成服务使用的模型名或路径")
     parser.add_argument("--tts-voice", required=True, help="语音合成服务使用的音色")
+    parser.add_argument("--avatar-url", required=True, help="人物驱动 HTTP 服务的基础地址")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--asr-model-dir", type=Path, required=True,
                         help="包含 model.int8.onnx 和 tokens.txt 的 SenseVoice 目录")
@@ -141,6 +160,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     validate_endpoint(parser, "--llm-url", args.llm_url)
     validate_endpoint(parser, "--tts-url", args.tts_url)
+    validate_endpoint(parser, "--avatar-url", args.avatar_url, base=True)
     for name in ("llm_model", "tts_model", "tts_voice"):
         if not getattr(args, name).strip():
             parser.error(f"--{name.replace('_', '-')} 不能为空")
@@ -153,5 +173,5 @@ if __name__ == "__main__":
         parser.error(str(exc))
     app = create_app(recognizer, partial(Silero, args.vad_model),
                      llm_url=args.llm_url, llm_model=args.llm_model, tts_url=args.tts_url,
-                     tts_model=args.tts_model, tts_voice=args.tts_voice)
+                     tts_model=args.tts_model, tts_voice=args.tts_voice, avatar_url=args.avatar_url)
     web.run_app(app, host="127.0.0.1", port=args.port)

@@ -8,6 +8,11 @@ from numpy.typing import NDArray
 INPUT_RATE = 16000
 INPUT_FRAME_SAMPLES = 512
 RATE = 22050
+AVATAR_FPS = 25
+MEDIA_FRAME_SAMPLES = RATE // AVATAR_FPS
+MEDIA_FRAME_BYTES = MEDIA_FRAME_SAMPLES * 2
+MAX_AVATAR_AUDIO_BYTES = RATE * 2 * 60
+MAX_JPEG_BYTES = 512 * 1024
 History = tuple[tuple[str, str], ...]
 InputSamples = NDArray[np.float32]
 
@@ -39,6 +44,6 @@ class Speech(Protocol):
 
 
 class Avatar(Protocol):
-    def mouth(self, pcm: bytes) -> float:
-        """Return mouth openness from 0 to 1 for this PCM block."""
+    def render(self, pcm: bytes, start_frame: int) -> AsyncIterator[bytes]:
+        """Yield one JPEG per 40 ms of phrase PCM, including a final partial frame."""
         ...

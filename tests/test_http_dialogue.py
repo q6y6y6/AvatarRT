@@ -7,7 +7,7 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from avatarrt.__main__ import create_app
-from avatarrt.adapters import EnergyMouth
+from avatar_fixture import FixtureAvatar, render_avatar
 from avatarrt.adapters.dialogue.http_dialogue import HTTPDialogue
 from avatarrt.session import Session
 
@@ -21,6 +21,7 @@ class HTTPDialogueTests(unittest.IsolatedAsyncioTestCase):
     async def upstream(self, handler):
         app = web.Application()
         app.router.add_post("/v1/chat/completions", handler)
+        app.router.add_post("/render", render_avatar)
         server = TestServer(app)
         await server.start_server()
         self.addAsyncCleanup(server.close)
@@ -84,7 +85,7 @@ class HTTPDialogueTests(unittest.IsolatedAsyncioTestCase):
             pass
 
         dialogue = await self.adapter(respond)
-        session = Session(dialogue, WaitingSpeech(), EnergyMouth(), send)
+        session = Session(dialogue, WaitingSpeech(), FixtureAvatar(), send)
         self.addAsyncCleanup(session.close)
         session.start(1, "你好")
         await asyncio.wait_for(speaking.wait(), 2)
@@ -116,6 +117,7 @@ class HTTPDialogueTests(unittest.IsolatedAsyncioTestCase):
         recognizer = Mock()
         detector_factory = Mock()
         app = create_app(recognizer, detector_factory, llm_url=url,
+                         avatar_url=url.split("/v1/")[0],
                          tts_url="unused", tts_model="test-model", tts_voice="test-voice")
         with patch("avatarrt.__main__.HTTPSpeech", return_value=TestSpeech()):
             async with TestClient(TestServer(app)) as browser:

@@ -10,6 +10,7 @@ import numpy as np
 from aiohttp import ClientTimeout, web
 from aiohttp.test_utils import TestClient, TestServer
 
+from avatar_fixture import JPEG, render_avatar
 from avatarrt.__main__ import create_app
 from avatarrt.adapters.contracts import RATE
 from avatarrt.adapters.tts.http_speech import wav_to_pcm
@@ -24,7 +25,7 @@ def make_wav(rate=24000, pcm=None):
 
 
 class HTTPSpeechTests(unittest.IsolatedAsyncioTestCase):
-    async def open_browser(self, handler):
+    async def open_browser(self, handler, avatar_handler=render_avatar):
         async def dialogue(request):
             question = (await request.json())["messages"][-1]["content"]
             payload = {"choices": [{"delta": {"content": question}, "finish_reason": "stop"}]}
@@ -34,10 +35,12 @@ class HTTPSpeechTests(unittest.IsolatedAsyncioTestCase):
         upstream = web.Application()
         upstream.router.add_post("/v1/chat/completions", dialogue)
         upstream.router.add_post("/v1/audio/speech", handler)
+        upstream.router.add_post("/render", avatar_handler)
         server = TestServer(upstream)
         await server.start_server()
         self.addAsyncCleanup(server.close)
         app = create_app(Mock(), Mock(), llm_url=str(server.make_url("/v1/chat/completions")),
+                         avatar_url=str(server.make_url("/")),
                          tts_model="test-model", tts_voice="Serena",
                          tts_url=str(server.make_url("/v1/audio/speech")))
         browser = TestClient(TestServer(app))
@@ -61,6 +64,7 @@ class HTTPSpeechTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(event["type"], "media")
             self.assertEqual(event["rate"], RATE)
             self.assertEqual(event["offset"], offset)
+            self.assertEqual(base64.b64decode(event["jpeg"]), JPEG)
             pcm = base64.b64decode(event["pcm"])
             samples = np.frombuffer(pcm, dtype="<i2")
             self.assertEqual(len(samples), 882)
@@ -146,3 +150,54 @@ class HTTPSpeechTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(expected, error["text"])
         await self.ask(socket, 4)
         await self.assert_playable(socket, 4)
+
+    async def test_renderer_disconnect_and_out_of_order_frame_recover(self):
+        calls = 0
+
+        async def speech(_request):
+            return web.Response(body=make_wav(), content_type="audio/wav")
+
+        async def avatar(request):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                request.transport.close()
+            if calls == 2:
+                line = json.dumps({"type": "frame", "index": 1, "jpeg": base64.b64encode(JPEG).decode()})
+                return web.Response(text=line + "\n", content_type="application/x-ndjson")
+            return await render_avatar(request)
+
+        socket = await self.open_browser(speech, avatar)
+        for turn, expected in enumerate(("连接中断", "无效视频帧"), start=1):
+            await self.ask(socket, turn)
+            error = await socket.receive_json(timeout=2)
+            self.assertEqual((error["type"], error["turn"]), ("error", turn))
+            self.assertIn(expected, error["text"])
+        await self.ask(socket, 3)
+        await self.assert_playable(socket, 3)
+
+    async def test_stop_closes_incomplete_avatar_response(self):
+        started, disconnected = asyncio.Event(), asyncio.Event()
+
+        async def speech(_request):
+            return web.Response(body=make_wav(), content_type="audio/wav")
+
+        async def avatar(request):
+            if started.is_set():
+                return await render_avatar(request)
+            await request.read()
+            response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
+            await response.prepare(request)
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                disconnected.set()
+
+        socket = await self.open_browser(speech, avatar)
+        await self.ask(socket, 1)
+        await asyncio.wait_for(started.wait(), 2)
+        await socket.send_json(dict(type="stop", turn=1))
+        await asyncio.wait_for(disconnected.wait(), 2)
+        await self.ask(socket, 2)
+        await self.assert_playable(socket, 2)

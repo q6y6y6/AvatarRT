@@ -1,0 +1,196 @@
+"""A local HTTP renderer using an external Wav2Lip256 model checkout."""
+import argparse
+import asyncio
+import base64
+import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+import soxr
+import torch
+from aiohttp import web
+
+from ..contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, MAX_JPEG_BYTES, MEDIA_FRAME_BYTES, RATE
+
+FACE_SIZE = 256
+MODEL_RATE = 16000
+BATCH_SIZE = 4
+
+
+def encode_jpeg(frame):
+    for quality in (85, 70, 50):
+        encoded, image = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        if not encoded:
+            raise RuntimeError("无法编码人物画面")
+        if image.nbytes <= MAX_JPEG_BYTES:
+            return image.tobytes()
+    raise ValueError("人物画面超出 JPEG 大小限制")
+
+
+def read_video(path):
+    video = cv2.VideoCapture(str(path))
+    frames = []
+    try:
+        if abs(video.get(cv2.CAP_PROP_FPS) - AVATAR_FPS) > 0.1:
+            raise ValueError("人物视频需要 25 fps")
+        while True:
+            ok, frame = video.read()
+            if not ok:
+                break
+            height, width = frame.shape[:2]
+            scale = min(1280 / width, 720 / height, 1)
+            if scale < 1:
+                frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            frames.append(frame)
+    finally:
+        video.release()
+    if not frames:
+        raise ValueError(f"无法解码人物视频：{path}")
+    return frames
+
+
+class Wav2LipRenderer:
+    def __init__(self, video, weights, engine_root, detector_weights):
+        if not torch.backends.mps.is_available():
+            raise RuntimeError("当前进程无法访问 Metal MPS")
+        for path in (video, weights, detector_weights):
+            if not path.is_file():
+                raise FileNotFoundError(path)
+        if not (engine_root / "avatars" / "wav2lip" / "models").is_dir():
+            raise ValueError(f"找不到 Wav2Lip256 模型源码：{engine_root}")
+
+        sys.path.insert(0, str(engine_root.resolve()))
+        from avatars.wav2lip.audio import melspectrogram
+        from avatars.wav2lip.face_detection.detection.sfd.sfd_detector import SFDDetector
+        from avatars.wav2lip.models import Wav2Lip
+
+        self.melspectrogram = melspectrogram
+        self.frames = read_video(video)
+        self.poster = encode_jpeg(self.frames[0])
+        self.boxes, self.faces = self.prepare_faces(SFDDetector(
+            "cpu", path_to_detector=str(detector_weights)))
+
+        checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
+        self.model = Wav2Lip()
+        self.model.load_state_dict({key.removeprefix("module."): value
+                                    for key, value in checkpoint["state_dict"].items()})
+        self.model = self.model.to("mps").eval()
+        self.batch(self.features(bytes(MEDIA_FRAME_BYTES * BATCH_SIZE)), 0, 0, BATCH_SIZE)
+
+    def prepare_faces(self, detector):
+        boxes = []
+        height, width = self.frames[0].shape[:2]
+        for start in range(0, len(self.frames), BATCH_SIZE):
+            rgb = np.stack([frame[:, :, ::-1] for frame in self.frames[start:start + BATCH_SIZE]])
+            for candidates in detector.detect_from_batch(rgb):
+                if len(candidates) != 1:
+                    raise ValueError(f"第 {len(boxes) + 1} 帧需要一张正脸，检测到 {len(candidates)} 张")
+                x1, y1, x2, y2 = map(int, candidates[0][:4])
+                boxes.append((max(0, x1), max(0, y1), min(width, x2), min(height, y2 + 10)))
+        smooth = [np.rint(np.mean(boxes[max(0, i - 2):i + 3], axis=0)).astype(int)
+                  for i in range(len(boxes))]
+        faces = []
+        for frame, (x1, y1, x2, y2) in zip(self.frames, smooth, strict=True):
+            faces.append(cv2.resize(frame[y1:y2, x1:x2], (FACE_SIZE, FACE_SIZE)))
+        faces = np.stack(faces)
+        masked = faces.copy()
+        masked[:, FACE_SIZE // 2:] = 0
+        model_input = np.concatenate((masked, faces), axis=3).transpose(0, 3, 1, 2)
+        return smooth, torch.from_numpy(model_input.astype(np.float32) / 255).to("mps")
+
+    def features(self, pcm):
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+        samples = soxr.resample(samples, RATE, MODEL_RATE)
+        # The model needs a 16-column look-ahead window, including at the end of the phrase.
+        return self.melspectrogram(np.pad(samples, (0, MODEL_RATE // 5))).astype(np.float32)
+
+    @torch.inference_mode()
+    def batch(self, mel, start_frame, first, count):
+        positions = range(first, first + count)
+        period = max(1, 2 * (len(self.frames) - 1))
+        cycle = [(start_frame + position) % period for position in positions]
+        indices = [min(index, period - index) for index in cycle]
+        columns = [position * 80 // AVATAR_FPS for position in positions]
+        windows = np.stack([mel[:, column:column + 16] for column in columns])
+        prediction = self.model(torch.from_numpy(windows[:, None]).to("mps"), self.faces[indices])
+        patches = prediction.permute(0, 2, 3, 1).mul(255).clamp(0, 255).byte().cpu().numpy()
+        return [encode_jpeg(self.composite(index, patch)) for index, patch in zip(indices, patches)]
+
+    def composite(self, index, patch):
+        frame = self.frames[index].copy()
+        x1, y1, x2, y2 = self.boxes[index]
+        area = frame[y1:y2, x1:x2]
+        height, width = area.shape[:2]
+        replacement = cv2.resize(patch, (width, height))
+        y, x = np.ogrid[:height, :width]
+        edge = np.minimum(np.minimum(x, width - 1 - x),
+                          np.minimum(y - height * 0.4, height - 1 - y))
+        blend = np.clip(edge / 8, 0, 1).astype(np.float32)[..., None]
+        area[:] = np.rint(replacement * blend + area * (1 - blend)).astype(np.uint8)
+        return frame
+
+
+def create_app(renderer):
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wav2lip")
+    render_lock = asyncio.Lock()
+
+    async def health(_request):
+        return web.json_response({"ready": True, "fps": AVATAR_FPS, "source_frames": len(renderer.frames)})
+
+    async def idle(_request):
+        return web.Response(body=renderer.poster, content_type="image/jpeg",
+                            headers={"Cache-Control": "no-store"})
+
+    async def render(request):
+        if request.content_type != "application/octet-stream":
+            raise web.HTTPUnsupportedMediaType(text="需要 application/octet-stream")
+        pcm = await request.read()
+        try:
+            start_frame = int(request.query.get("start_frame", "0"))
+        except ValueError:
+            raise web.HTTPBadRequest(text="无效的起始帧")
+        if start_frame < 0 or not pcm or len(pcm) % 2:
+            raise web.HTTPBadRequest(text="需要单声道 22050 Hz PCM16 和有效的起始帧")
+
+        loop = asyncio.get_running_loop()
+        count = (len(pcm) + MEDIA_FRAME_BYTES - 1) // MEDIA_FRAME_BYTES
+        async with render_lock:
+            mel = await loop.run_in_executor(executor, renderer.features, pcm)
+            response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
+            await response.prepare(request)
+            for first in range(0, count, BATCH_SIZE):
+                batch = await loop.run_in_executor(executor, renderer.batch, mel, start_frame,
+                                                   first, min(BATCH_SIZE, count - first))
+                for index, frame in enumerate(batch, first):
+                    event = {"type": "frame", "index": index, "jpeg": base64.b64encode(frame).decode()}
+                    await response.write((json.dumps(event) + "\n").encode())
+            await response.write((json.dumps({"type": "done", "frames": count}) + "\n").encode())
+        return response
+
+    async def close(_app):
+        executor.shutdown(wait=True, cancel_futures=True)
+
+    app = web.Application(client_max_size=MAX_AVATAR_AUDIO_BYTES + 1)
+    app.router.add_get("/health", health)
+    app.router.add_get("/idle.jpg", idle)
+    app.router.add_post("/render", render)
+    app.on_cleanup.append(close)
+    return app
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="AvatarRT Wav2Lip256 人物驱动")
+    parser.add_argument("--video", type=Path, required=True)
+    parser.add_argument("--weights", type=Path, required=True)
+    parser.add_argument("--engine-root", type=Path, required=True)
+    parser.add_argument("--detector-weights", type=Path, required=True)
+    parser.add_argument("--port", type=int, default=19184)
+    args = parser.parse_args()
+    try:
+        renderer = Wav2LipRenderer(args.video, args.weights, args.engine_root, args.detector_weights)
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        parser.error(str(exc))
+    web.run_app(create_app(renderer), host="127.0.0.1", port=args.port, handler_cancellation=True)

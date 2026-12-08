@@ -4,7 +4,7 @@ from collections import deque
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from avatarrt.voice import VoiceInput
+from avatarrt.voice_input import VoiceInput
 
 
 class Detector:
@@ -46,7 +46,7 @@ class Models:
         return "识别结果"
 
 
-class VoiceTests(unittest.IsolatedAsyncioTestCase):
+class VoiceInputTests(unittest.IsolatedAsyncioTestCase):
     async def setup_capture(self, models):
         self.messages = []
 
@@ -118,7 +118,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_overlong_speech_recovers_after_nonspeech_background(self):
         capture = await self.setup_capture(Models())
-        with patch("avatarrt.voice.MAX_SAMPLES", 2), patch("avatarrt.voice.SAMPLE_RATE", 3):
+        with patch("avatarrt.voice_input.MAX_SAMPLES", 2), patch("avatarrt.voice_input.SAMPLE_RATE", 3):
             for _ in range(4):
                 await capture.receive(b"\x01\x00")
             self.assertEqual(self.messages[-1]["state"], "error")

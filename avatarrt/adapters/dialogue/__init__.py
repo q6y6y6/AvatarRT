@@ -1,0 +1,1 @@
+"""Adapters for dialogue generation."""

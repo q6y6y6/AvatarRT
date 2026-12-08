@@ -6,13 +6,14 @@ from urllib.parse import urlsplit
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 
 from .adapters import Echo, EnergyMouth, LocalSpeech, Scripted
-from .openai_dialogue import OpenAIDialogue
+from .adapters.asr.sensevoice import LocalVoiceModels
+from .adapters.dialogue.http_dialogue import HTTPDialogue
 from .session import Session
-from .voice import LocalVoiceModels, VoiceInput
+from .voice_input import VoiceInput
 
 ASSETS = Path(__file__).with_name("web")
 DIALOGUES = {"scripted": Scripted, "echo": Echo}
-OPENAI_DIALOGUE = web.AppKey("openai_dialogue", OpenAIDialogue)
+HTTP_DIALOGUE = web.AppKey("http_dialogue", HTTPDialogue)
 DEFAULT_LLM_URL = "http://127.0.0.1:19190/v1/chat/completions"
 
 
@@ -26,7 +27,7 @@ def create_app(mode, voice_models=None, *, llm_url=DEFAULT_LLM_URL, llm_model="d
             raise web.HTTPForbidden()
         ws = web.WebSocketResponse(max_msg_size=8192, heartbeat=30)
         await ws.prepare(request)
-        dialogue = request.app[OPENAI_DIALOGUE] if mode == "openai" else DIALOGUES[mode]()
+        dialogue = request.app[HTTP_DIALOGUE] if mode == "http" else DIALOGUES[mode]()
         session = Session(dialogue, LocalSpeech(), EnergyMouth(), ws.send_json)
 
         def interrupt_answer():
@@ -100,11 +101,11 @@ def create_app(mode, voice_models=None, *, llm_url=DEFAULT_LLM_URL, llm_model="d
     app.router.add_get("/", index)
     app.router.add_get("/ws", connect)
     app.router.add_static("/assets", ASSETS)
-    if mode == "openai":
+    if mode == "http":
         async def open_llm_client(app):
             timeout = ClientTimeout(total=90, connect=5, sock_read=30)
             async with ClientSession(timeout=timeout) as client:
-                app[OPENAI_DIALOGUE] = OpenAIDialogue(client, llm_url, llm_model)
+                app[HTTP_DIALOGUE] = HTTPDialogue(client, llm_url, llm_model)
                 yield
 
         app.cleanup_ctx.append(open_llm_client)
@@ -118,14 +119,14 @@ def create_app(mode, voice_models=None, *, llm_url=DEFAULT_LLM_URL, llm_model="d
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dialogue", choices=(*DIALOGUES, "openai"), default="scripted")
+    parser.add_argument("--dialogue", choices=(*DIALOGUES, "http"), default="scripted")
     parser.add_argument("--llm-url", default=DEFAULT_LLM_URL)
     parser.add_argument("--llm-model", default="default_model")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--asr-model-dir", type=Path)
     parser.add_argument("--vad-model", type=Path)
     args = parser.parse_args()
-    if args.dialogue == "openai":
+    if args.dialogue == "http":
         url = urlsplit(args.llm_url)
         if url.scheme not in ("http", "https") or not url.hostname or url.path in ("", "/"):
             parser.error("--llm-url 需要完整的 HTTP 或 HTTPS 对话接口地址")

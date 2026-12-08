@@ -5,7 +5,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from .adapters import RATE, Avatar, Dialogue, Speech
+from .adapters.contracts import RATE, Avatar, Dialogue, Speech
 
 logger = logging.getLogger(__name__)
 CLOSE_TIMEOUT = 1.0

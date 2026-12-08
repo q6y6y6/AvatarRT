@@ -8,7 +8,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from avatarrt.__main__ import create_app
 from avatarrt.adapters import EnergyMouth
-from avatarrt.openai_dialogue import OpenAIDialogue
+from avatarrt.adapters.dialogue.http_dialogue import HTTPDialogue
 from avatarrt.session import Session
 
 
@@ -17,7 +17,7 @@ async def send_chunk(response, text, finish=None):
     await response.write(f"data: {json.dumps(data, ensure_ascii=False)}\n\n".encode())
 
 
-class OpenAIDialogueTests(unittest.IsolatedAsyncioTestCase):
+class HTTPDialogueTests(unittest.IsolatedAsyncioTestCase):
     async def upstream(self, handler):
         app = web.Application()
         app.router.add_post("/v1/chat/completions", handler)
@@ -30,7 +30,7 @@ class OpenAIDialogueTests(unittest.IsolatedAsyncioTestCase):
         url = await self.upstream(handler)
         client = ClientSession()
         self.addAsyncCleanup(client.close)
-        return OpenAIDialogue(client, url, "test-model")
+        return HTTPDialogue(client, url, "test-model")
 
     async def test_completed_history_and_streamed_phrase_boundaries(self):
         bodies = []
@@ -113,7 +113,7 @@ class OpenAIDialogueTests(unittest.IsolatedAsyncioTestCase):
                 yield b"\0\0"
 
         url = await self.upstream(respond)
-        async with TestClient(TestServer(create_app("openai", llm_url=url))) as browser:
+        async with TestClient(TestServer(create_app("http", llm_url=url))) as browser:
             with patch("avatarrt.__main__.LocalSpeech", TestSpeech):
                 async with browser.ws_connect("/ws") as socket:
                     await socket.send_json({"type": "ask", "turn": 1, "text": "你好"})

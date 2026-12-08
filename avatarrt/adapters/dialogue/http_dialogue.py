@@ -1,11 +1,11 @@
-"""OpenAI-compatible streaming dialogue for a local model server."""
+"""Streaming HTTP dialogue for a model server."""
 import json
 import re
 from collections.abc import AsyncIterator
 
 import aiohttp
 
-from .adapters import History
+from ..contracts import History
 
 SYSTEM_PROMPT = "你是实时语音对话助手。用简洁自然的中文直接回答，默认一到三句。只输出适合朗读的正文。"
 SENTENCE_END = re.compile(r"[。！？!?；;\n]")
@@ -23,7 +23,7 @@ async def sse_events(content) -> AsyncIterator[str]:
             data_lines.clear()
 
 
-class OpenAIDialogue:
+class HTTPDialogue:
     def __init__(self, client: aiohttp.ClientSession, url: str, model: str):
         self.client = client
         self.url = url

@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from avatarrt.adapters import Echo, EnergyMouth, Scripted
 from avatarrt.session import Session
@@ -103,3 +104,65 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["text"])
         self.assertIsNone(session.active)
         self.assertFalse(session.history)
+
+    async def test_close_waits_for_adapter_finalizers(self):
+        sending = asyncio.Event()
+        cleanup = []
+
+        class Dialogue:
+            async def reply(self, question, history):
+                try:
+                    yield question
+                finally:
+                    await asyncio.sleep(0)
+                    cleanup.append("dialogue")
+
+        class Speech:
+            async def synthesize(self, text):
+                try:
+                    yield b"\x00\x40"
+                finally:
+                    await asyncio.sleep(0)
+                    cleanup.append("speech")
+
+        async def send(event):
+            if event["type"] == "media":
+                sending.set()
+                await asyncio.Future()
+
+        session = Session(Dialogue(), Speech(), EnergyMouth(), send)
+        self.addAsyncCleanup(session.close)
+        session.start(1, "你好")
+        await asyncio.wait_for(sending.wait(), 1)
+        await session.close()
+        self.assertEqual(cleanup, ["speech", "dialogue"])
+
+    async def test_close_is_bounded_when_cancelled_adapter_keeps_waiting(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        class SlowSpeech:
+            async def synthesize(self, text):
+                entered.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    await release.wait()
+                yield b"\x00\x40"
+
+        session = self.setup_session(speech=SlowSpeech())
+        session.start(1, "你好")
+        task = session.task
+        await asyncio.wait_for(entered.wait(), 1)
+        session.interrupt(1)
+        try:
+            with patch("avatarrt.session.CLOSE_TIMEOUT", 0.01), self.assertLogs(
+                "avatarrt.session", level="WARNING"
+            ):
+                await asyncio.wait_for(session.close(), 1)
+            self.assertFalse(task.done())
+            self.assertIsNone(session.active)
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 1)
+        self.assertEqual([event["type"] for event in self.events], ["text"])

@@ -1,9 +1,25 @@
 """One session per connection. The client acknowledges completed playback."""
 import asyncio
 import base64
+import logging
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 
 from .adapters import RATE, Avatar, Dialogue, Speech
+
+logger = logging.getLogger(__name__)
+CLOSE_TIMEOUT = 1.0
+
+
+@asynccontextmanager
+async def closing_stream(iterator):
+    """Close adapters that expose aclose, including async generators."""
+    try:
+        yield iterator
+    finally:
+        close = getattr(iterator, "aclose", None)
+        if close is not None:
+            await close()
 
 
 class Session:
@@ -17,6 +33,7 @@ class Session:
         self.pending = None
         self.task = None
         self.tasks = set()
+        self.closed = False
 
     async def _emit(self, event: dict):
         try:
@@ -36,6 +53,8 @@ class Session:
             self.task = None
 
     def start(self, turn: int, question: str):
+        if self.closed:
+            raise RuntimeError("会话已关闭")
         if turn <= self.last_turn or not question.strip():
             raise ValueError("问题为空或轮次已过期")
         if self.active is not None:
@@ -52,28 +71,35 @@ class Session:
             self.active = self.pending = self.task = None
 
     async def close(self):
+        self.closed = True
         if self.active is not None:
             self.interrupt(self.active)
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        if self.tasks:
+            # Waiting with a timeout must not depend on the adapter accepting cancellation.
+            _, pending = await asyncio.wait(self.tasks, timeout=CLOSE_TIMEOUT)
+            if pending:
+                logger.warning("%d turn task(s) still stopping after session close", len(pending))
 
     async def _answer(self, turn, question):
         answer = []
         offset = 0
         try:
-            async for phrase in self.dialogue.reply(question, tuple(self.history)):
-                if self.active != turn:
-                    return
-                answer.append(phrase)
-                await self._emit(dict(type="text", turn=turn, text=phrase))
-                async for pcm in self.speech.synthesize(phrase):
+            async with closing_stream(self.dialogue.reply(question, tuple(self.history))) as phrases:
+                async for phrase in phrases:
                     if self.active != turn:
                         return
-                    if not pcm or len(pcm) % 2:
-                        raise ValueError("PCM 块必须包含完整的 16 位样本")
-                    await self._emit(dict(type="media", turn=turn, offset=offset, rate=RATE,
-                                         pcm=base64.b64encode(pcm).decode(),
-                                         mouth=self.avatar.mouth(pcm)))
-                    offset += len(pcm) // 2
+                    answer.append(phrase)
+                    await self._emit(dict(type="text", turn=turn, text=phrase))
+                    async with closing_stream(self.speech.synthesize(phrase)) as samples:
+                        async for pcm in samples:
+                            if self.active != turn:
+                                return
+                            if not pcm or len(pcm) % 2:
+                                raise ValueError("PCM 块必须包含完整的 16 位样本")
+                            await self._emit(dict(type="media", turn=turn, offset=offset, rate=RATE,
+                                                 pcm=base64.b64encode(pcm).decode(),
+                                                 mouth=self.avatar.mouth(pcm)))
+                            offset += len(pcm) // 2
             if self.active == turn:
                 self.pending = question, "".join(answer)
                 await self._emit(dict(type="end", turn=turn))

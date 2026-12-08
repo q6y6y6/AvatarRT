@@ -2,8 +2,13 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
-from avatarrt.adapters import Echo, EnergyMouth, Scripted
+from avatarrt.adapters import EnergyMouth
 from avatarrt.session import Session
+
+
+class FixtureDialogue:
+    async def reply(self, question, history):
+        yield f"你说的是，{question}"
 
 
 class FixtureSpeech:
@@ -19,7 +24,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         async def send(event):
             self.events.append(event)
 
-        self.session = Session(dialogue or Echo(), speech or FixtureSpeech(), EnergyMouth(), send)
+        self.session = Session(dialogue or FixtureDialogue(), speech or FixtureSpeech(), EnergyMouth(), send)
         self.addAsyncCleanup(self.session.close)
         return self.session
 
@@ -67,11 +72,15 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.history, [("新问题", "你说的是，新问题")])
 
     async def test_dialogue_replacement(self):
-        session = self.setup_session(Scripted())
+        class FixedDialogue:
+            async def reply(self, question, history):
+                yield "固定回答"
+
+        session = self.setup_session(FixedDialogue())
         session.start(1, "示例")
         await session.task
         session.played(1)
-        self.assertIn("Avatar RT", session.history[0][1])
+        self.assertEqual(session.history, [("示例", "固定回答")])
 
     async def test_error_then_next_turn(self):
         class Flaky(FixtureSpeech):
@@ -96,7 +105,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             calls.append(event["type"])
             raise ConnectionResetError
 
-        session = Session(Echo(), FixtureSpeech(), EnergyMouth(), disconnected)
+        session = Session(FixtureDialogue(), FixtureSpeech(), EnergyMouth(), disconnected)
         session.start(1, "你好")
         with self.assertRaises(asyncio.CancelledError):
             await session.task

@@ -1,8 +1,6 @@
-"""Adapter contracts and built-in demo backends."""
+"""Adapter contracts and the built-in mouth driver."""
 from .avatar.energy import EnergyMouth
-from .contracts import RATE, Avatar, Dialogue, History, Speech
-from .dialogue.demo import Echo, Scripted
-from .tts.system import LocalSpeech
+from .contracts import RATE, Avatar, Dialogue, History, Recognizer, Speech, VoiceActivityDetector
 
 __all__ = ["RATE", "Avatar", "Dialogue", "History", "Speech",
-           "Echo", "EnergyMouth", "LocalSpeech", "Scripted"]
+           "Recognizer", "VoiceActivityDetector", "EnergyMouth"]

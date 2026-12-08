@@ -113,9 +113,12 @@ class HTTPDialogueTests(unittest.IsolatedAsyncioTestCase):
                 yield b"\0\0"
 
         url = await self.upstream(respond)
-        voice_models = Mock()
-        async with TestClient(TestServer(create_app("http", voice_models, llm_url=url))) as browser:
-            with patch("avatarrt.__main__.LocalSpeech", TestSpeech):
+        recognizer = Mock()
+        detector_factory = Mock()
+        app = create_app(recognizer, detector_factory, llm_url=url,
+                         tts_url="unused", tts_model="test-model", tts_voice="test-voice")
+        with patch("avatarrt.__main__.HTTPSpeech", return_value=TestSpeech()):
+            async with TestClient(TestServer(app)) as browser:
                 async with browser.ws_connect("/ws") as socket:
                     await socket.send_json({"type": "voice_start", "capture": 1})
                     state = await socket.receive_json(timeout=2)
@@ -129,4 +132,5 @@ class HTTPDialogueTests(unittest.IsolatedAsyncioTestCase):
                     events = [await socket.receive_json(timeout=2) for _ in range(3)]
                     self.assertEqual([event["type"] for event in events], ["text", "media", "end"])
                     self.assertEqual(events[0]["text"], "8")
-        voice_models.close.assert_called_once_with()
+        detector_factory.assert_called_once_with()
+        recognizer.close.assert_called_once_with()

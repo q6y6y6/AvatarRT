@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import unittest
 import wave
 from io import BytesIO
@@ -24,12 +25,20 @@ def make_wav(rate=24000, pcm=None):
 
 class HTTPSpeechTests(unittest.IsolatedAsyncioTestCase):
     async def open_browser(self, handler):
+        async def dialogue(request):
+            question = (await request.json())["messages"][-1]["content"]
+            payload = {"choices": [{"delta": {"content": question}, "finish_reason": "stop"}]}
+            return web.Response(text=f"data: {json.dumps(payload)}\n\ndata: [DONE]\n\n",
+                                content_type="text/event-stream")
+
         upstream = web.Application()
+        upstream.router.add_post("/v1/chat/completions", dialogue)
         upstream.router.add_post("/v1/audio/speech", handler)
         server = TestServer(upstream)
         await server.start_server()
         self.addAsyncCleanup(server.close)
-        app = create_app("echo", Mock(), tts="http", tts_model="test-model", tts_voice="Serena",
+        app = create_app(Mock(), Mock(), llm_url=str(server.make_url("/v1/chat/completions")),
+                         tts_model="test-model", tts_voice="Serena",
                          tts_url=str(server.make_url("/v1/audio/speech")))
         browser = TestClient(TestServer(app))
         await browser.start_server()

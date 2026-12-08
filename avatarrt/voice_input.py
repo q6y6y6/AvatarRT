@@ -1,18 +1,24 @@
 """Manage utterance boundaries and transcription for one connection."""
 import asyncio
 import logging
+from collections.abc import Callable
 
-from .adapters.vad.silero import END_SILENCE_SECONDS, SAMPLE_RATE
+import numpy as np
+
+from .adapters.contracts import INPUT_FRAME_SAMPLES, INPUT_RATE, Recognizer, VoiceActivityDetector
 
 logger = logging.getLogger(__name__)
-MAX_SAMPLES = 25 * SAMPLE_RATE
+MAX_SAMPLES = 25 * INPUT_RATE
+RECOVERY_SILENCE_SAMPLES = round(0.55 * INPUT_RATE)
 
 
 class VoiceInput:
     """Owns the detector and the current recognition task for one connection."""
 
-    def __init__(self, models, send, interrupt_answer=lambda: None):
-        self.models = models
+    def __init__(self, recognizer: Recognizer, detector_factory: Callable[[], VoiceActivityDetector],
+                 send, interrupt_answer=lambda: None):
+        self.recognizer = recognizer
+        self.detector_factory = detector_factory
         self.send = send
         self.interrupt_answer = interrupt_answer
         self.capture = None
@@ -46,7 +52,7 @@ class VoiceInput:
     async def start(self, capture):
         self.stop()
         self.capture = capture
-        self.detector = self.models.detector()
+        self.detector = self.detector_factory()
         await self._emit("listening")
 
     def stop(self):
@@ -71,35 +77,33 @@ class VoiceInput:
     async def receive(self, data):
         if self.detector is None:
             return
-        if len(data) != 2 * self.models.window_size:
+        if len(data) != 2 * INPUT_FRAME_SAMPLES:
             raise ValueError("无效麦克风音频帧")
-        block = self.models.pcm_samples(data)
-        self.detector.accept_waveform(block)
-        detected = self.detector.is_speech_detected()
+        block = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768
+        detected, utterances = self.detector.accept(block)
         if self.quiet_samples is not None:
-            # Ignore the rest of an overlong utterance, including native VAD splits.
-            while not self.detector.empty():
-                self.detector.pop()
+            # Ignore any completed segments until the current long utterance is over.
             self.quiet_samples = 0 if detected else self.quiet_samples + len(block)
-            if self.quiet_samples >= SAMPLE_RATE * END_SILENCE_SECONDS:
+            if self.quiet_samples >= RECOVERY_SILENCE_SAMPLES:
                 self.quiet_samples = None
                 await self._emit("listening")
             return
-        if detected and not self.speaking:
+        if (detected or utterances) and not self.speaking:
             self._invalidate_recognition()
             self.speaking = True
             await self._emit("speaking", stopped_turn=self.interrupt_answer())
         if self.speaking:
-            self.speech_samples += self.models.window_size
+            self.speech_samples += len(block)
         if detected and self.speech_samples > MAX_SAMPLES:
             self.speaking = self.skip_utterance = False
             self.speech_samples = 0
             self.quiet_samples = 0
             await self._emit("error", "单次发言超过 25 秒，请停顿后重试。")
             return
-        while not self.detector.empty():
-            samples = self.detector.front.samples
-            self.detector.pop()
+        for samples in utterances:
+            # Each newly completed utterance supersedes earlier work, even in the same frame.
+            if self.task is not None:
+                self._invalidate_recognition()
             self.speaking = False
             overlong = max(self.speech_samples, len(samples)) > MAX_SAMPLES
             self.speech_samples = 0
@@ -115,7 +119,7 @@ class VoiceInput:
 
     async def _transcribe(self, samples, revision):
         try:
-            text = await self.models.transcribe(samples)
+            text = await self.recognizer.transcribe(samples)
         except Exception:
             logger.exception("Speech recognition failed")
             if revision == self.revision:

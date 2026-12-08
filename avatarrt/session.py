@@ -2,9 +2,9 @@
 import asyncio
 import base64
 import logging
-from time import monotonic
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from time import monotonic
 
 from .adapters.contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, MEDIA_FRAME_BYTES, RATE, Avatar, Dialogue, Speech
 

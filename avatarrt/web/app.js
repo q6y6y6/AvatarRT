@@ -34,7 +34,7 @@ function present(frame, nextMode) {
   }
   mode = nextMode;
   draw(frame);
-  const opacity = 1 - (now - transitionAt) / 100;
+  const opacity = transitionAt === undefined ? 0 : 1 - (now - transitionAt) / 100;
   if (opacity > 0) {
     picture.globalAlpha = opacity;
     picture.drawImage(transition, 0, 0, canvas.width, canvas.height);
@@ -162,8 +162,8 @@ function drawPlayingMedia() {
     if (frame.start <= now) {
       speaking = true;
       if (displayedFrame !== frame) {
-        idle.follow(frame.phase ?? 0);
-        idle.frame(frame.phase ?? 0);
+        idle.follow(frame.phase);
+        idle.frame(frame.phase);
         present(frame.bitmap, "speech");
         displayedFrame = frame;
       }
@@ -263,7 +263,12 @@ async function submitTranscript({text, capture, revision}) {
     const {context} = getAudio();
     if (context.state !== "running") await context.resume();
     if (turn === active && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({type: "ask", turn, start_frame: idle.phase(prerollSeconds), voice: {capture, revision}}));
+      ws.send(JSON.stringify({
+        type: "ask",
+        turn,
+        start_frame: idle.phase(prerollSeconds),
+        voice: {capture, revision},
+      }));
     }
   } catch (error) {
     if (turn === active) reset("音频启动失败 · " + error.message);

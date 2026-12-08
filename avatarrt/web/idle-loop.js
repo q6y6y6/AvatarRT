@@ -17,16 +17,19 @@ export class IdleLoop {
     this.anchorTime = performance.now();
   }
 
-  phase(leadSeconds = 0) {
-    const elapsed = Math.min((performance.now() - this.anchorTime) / 1000, 1 / this.fps);
-    const period = Math.max(1, 2 * (this.count - 1));
-    return (this.anchor + Math.floor((elapsed + leadSeconds) * this.fps)) % period;
+  get period() {
+    return Math.max(1, 2 * (this.count - 1));
+  }
+
+  phase(leadSeconds) {
+    const interval = 1000 / this.fps;
+    const elapsed = Math.min(performance.now() - this.anchorTime, interval);
+    return (this.anchor + Math.floor((elapsed + leadSeconds * 1000) / interval)) % this.period;
   }
 
   index(phase) {
-    const period = Math.max(1, 2 * (this.count - 1));
-    const position = phase % period;
-    return Math.min(position, period - position);
+    const position = phase % this.period;
+    return Math.min(position, this.period - position);
   }
 
   async load(index) {
@@ -42,8 +45,8 @@ export class IdleLoop {
         return;
       }
       if (!this.frames.size) this.follow(0);
-      this.count = Number(response.headers.get("X-Avatar-Frames")) || 1;
-      this.fps = Number(response.headers.get("X-Avatar-Fps")) || 25;
+      this.count = Number(response.headers.get("X-Avatar-Frames"));
+      this.fps = Number(response.headers.get("X-Avatar-Fps"));
       this.frames.set(index, bitmap);
       this.pixels += bitmap.width * bitmap.height;
       // Bound decoded memory even when the operator selects a long source video.
@@ -79,7 +82,7 @@ export class IdleLoop {
     const now = performance.now();
     const interval = 1000 / this.fps;
     if (now - this.anchorTime >= interval) {
-      const phase = this.phase();
+      const phase = (this.anchor + 1) % this.period;
       const bitmap = this.frame(phase);
       if (bitmap) {
         this.anchor = phase;

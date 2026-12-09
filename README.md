@@ -13,6 +13,8 @@ AvatarRT 是一个面向实时数字人对话的模块化推理与交互框架�
 
 [本机部署指南](docs/local-setup.md)提供 Apple Silicon Mac 上的安装、模型准备和启动步骤。
 
+[RTX 3060 部署指南](docs/rtx3060.md)提供 Linux CUDA 服务的环境、启停和浏览器访问步骤。
+
 ## 文档
 
 - [架构与模型接入](docs/architecture.md)涵盖模块边界、人物驱动接口和回归测试。

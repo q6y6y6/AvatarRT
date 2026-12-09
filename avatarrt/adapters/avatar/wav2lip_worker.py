@@ -54,11 +54,22 @@ def cache_video(path, directory):
     return count
 
 
+def render_device(device, original):
+    if device == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("当前进程无法访问 CUDA")
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    if original:
+        return "cpu"
+    raise RuntimeError("当前进程无法访问 Metal MPS，可在 NVIDIA 主机上指定 --device cuda")
+
+
 class Wav2LipRenderer:
-    def __init__(self, video, weights, engine_root, detector_weights, directory, original_root=None):
-        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
-        if original_root is None and self.device != "mps":
-            raise RuntimeError("当前进程无法访问 Metal MPS")
+    def __init__(self, video, weights, engine_root, detector_weights, directory, original_root=None,
+                 device="default"):
+        self.device = render_device(device, original_root is not None)
         self.face_size = 96 if original_root else 256
         for path in (video, weights, detector_weights):
             if not path.is_file():
@@ -224,6 +235,7 @@ def create_app(renderer):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="AvatarRT Wav2Lip 人物驱动")
     parser.add_argument("--original-root", type=Path, help="使用原版 96×96 模型源码及官方 SD-NOGAN 权重")
+    parser.add_argument("--device", choices=("default", "cuda"), default="default")
     parser.add_argument("--video", type=Path, required=True)
     parser.add_argument("--weights", type=Path, required=True)
     parser.add_argument("--engine-root", type=Path, required=True)
@@ -233,7 +245,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="avatarrt-frames-") as directory:
         try:
             renderer = Wav2LipRenderer(args.video, args.weights, args.engine_root, args.detector_weights,
-                                       Path(directory), args.original_root)
+                                       Path(directory), args.original_root, args.device)
         except (FileNotFoundError, ValueError, RuntimeError) as exc:
             parser.error(str(exc))
         web.run_app(create_app(renderer), host="127.0.0.1", port=args.port, handler_cancellation=True)

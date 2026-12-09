@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# User-scoped services for one loopback-only deployment. No units are enabled at boot.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+root=$(dirname "$repo")
+unit() { printf 'avatarrt-3060-%s.service' "$1"; }
+roles=(dialogue speech avatar web)
+state() { systemctl --user show "$(unit "$1")" -p ActiveState --value; }
+# A second checkout under the same Unix account must never adopt or stop these units.
+check_owner() {
+  local dir
+  [[ $(systemctl --user show "$(unit "$1")" -p LoadState --value) != not-found ]] || return 0
+  dir=$(systemctl --user show "$(unit "$1")" -p WorkingDirectory --value)
+  if [[ "$dir" != "$repo" ]]; then
+    echo "$(unit "$1") belongs to $dir" >&2; return 1
+  fi
+}
+systemctl --user show-environment >/dev/null
+# Match the lock namespace to the per-user unit names, across all checkouts.
+exec 9>"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/avatarrt-3060.lock"
+flock -n 9 || { echo 'Another AvatarRT operation is running' >&2; exit 1; }
+for role in "${roles[@]}"; do check_owner "$role"; done
+
+case ${1:-} in
+  status) for role in "${roles[@]}"; do printf '%-9s %s\n' "$role" "$(state "$role")"; done; exit ;;
+  start|stop) ;;
+  *) echo "Usage: $0 {start|stop|status}" >&2; exit 2 ;;
+esac
+mkdir -p "$root"/{logs,cache,tmp}
+if [[ $1 == stop ]]; then
+  for role in web avatar speech dialogue; do
+    check_owner "$role"
+    case $(state "$role") in
+      active|activating|reloading|deactivating) systemctl --user stop "$(unit "$role")" ;;
+    esac
+  done
+  exit 0
+fi
+
+smi=$(command -v nvidia-smi || echo /usr/lib/wsl/lib/nvidia-smi)
+created=()
+launch_id=$(cat /proc/sys/kernel/random/uuid)
+rollback() {
+  local status=$?
+  if ((status)); then
+    for role in "${created[@]}"; do
+      if [[ $(systemctl --user show "$(unit "$role")" -p Description --value) == "AvatarRT $role $launch_id" ]]; then
+        systemctl --user stop "$(unit "$role")" || true
+      fi
+    done
+  fi
+}
+trap rollback EXIT
+trap 'exit 130' INT TERM
+# Compare compute PIDs to the main PIDs of only this deployment before each load.
+check_gpu() {
+  local pids owned pid
+  pids=$("$smi" --query-compute-apps=pid --format=csv,noheader,nounits)
+  owned=$(for role in "${roles[@]}"; do systemctl --user show "$(unit "$role")" -p MainPID --value; done)
+  while read -r pid; do
+    if [[ -n "$pid" ]] && ! grep -Fxq "$pid" <<< "$owned"; then
+      echo "GPU occupied by another process ($pid). No changes to that process." >&2; return 1
+    fi
+  done <<< "$pids"
+}
+launch() {
+  local role=$1 port=$2 path=$3
+  shift 3
+  check_owner "$role"
+  if [[ $(state "$role") != active ]]; then
+    check_gpu
+    if [[ -n "$(ss -H -ltn "sport = :$port")" ]]; then echo "Port $port is busy" >&2; return 1; fi
+    local log="$root/logs/$role.log"
+    created+=("$role")
+    systemd-run --user --collect --quiet --description="AvatarRT $role $launch_id" --unit="$(unit "$role")" --working-directory="$repo" \
+      -p "StandardOutput=append:$log" -p "StandardError=append:$log" -p UMask=0077 \
+      --setenv="PATH=$root/env/bin:/usr/local/bin:/usr/bin:/bin" --setenv="TMPDIR=$root/tmp" \
+      --setenv="XDG_CACHE_HOME=$root/cache" --setenv="HF_HOME=$root/cache/hf" \
+      --setenv="NUMBA_CACHE_DIR=$root/cache/numba" --setenv="TRITON_CACHE_DIR=$root/cache/triton" \
+      --setenv="CUDA_CACHE_PATH=$root/cache/cuda" --setenv=HF_HUB_OFFLINE=1 --setenv=PYTHONNOUSERSITE=1 \
+      --setenv=OMP_NUM_THREADS=2 --setenv=OPENBLAS_NUM_THREADS=2 --setenv=PYTHONUNBUFFERED=1 \
+      "$@"
+  fi
+  for ((i=0;i<240;i++)); do
+    [[ $(state "$role") == active ]] || break
+    local pid
+    pid=$(systemctl --user show "$(unit "$role")" -p MainPID --value)
+    if ss -Hlntp "sport = :$port" | grep -Fq "pid=$pid," &&
+       curl -fsS --max-time 2 "http://127.0.0.1:$port$path" >/dev/null 2>&1; then return; fi
+    sleep 1
+  done
+  echo "$role failed readiness check; see $root/logs/$role.log" >&2; return 1
+}
+py="$root/env/bin/python"
+llm=Qwen3-1.7B
+tts=Qwen3-TTS-12Hz-0.6B-CustomVoice
+launch dialogue 19381 /health "$py" -m avatarrt.adapters.dialogue.qwen_worker --model-dir "$root/models/$llm"
+launch speech 19382 /health /usr/bin/env "PYTHONPATH=$root/tts-packages" "$py" \
+  -m avatarrt.adapters.tts.qwen_worker --model-dir "$root/models/$tts" --voice Serena
+launch avatar 19383 /health "$py" -m avatarrt.adapters.avatar.wav2lip_worker --device cuda --port 19383 \
+  --engine-root "$root/engine" --video "$root/assets/portrait.mp4" --weights "$root/models/wav2lip256.pth" \
+  --detector-weights "$root/models/s3fd-619a316812.pth"
+launch web 19380 / "$py" -m avatarrt --port 19380 --llm-url http://127.0.0.1:19381/v1/chat/completions \
+  --llm-model "$llm" --tts-url http://127.0.0.1:19382/v1/audio/speech --tts-model "$tts" --tts-voice Serena \
+  --avatar-url http://127.0.0.1:19383 --asr-model-dir "$root/models/sensevoice-small-int8" \
+  --vad-model "$root/models/silero_vad.onnx"

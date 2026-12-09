@@ -9,6 +9,7 @@ from ..contracts import History
 
 SYSTEM_PROMPT = "你是实时语音对话助手。用简洁自然的中文直接回答，默认一到三句。只输出适合朗读的正文。"
 SENTENCE_END = re.compile(r"[。！？!?；;\n]")
+CLAUSE_END = re.compile("，")
 MAX_PHRASE_LENGTH = 80
 
 
@@ -24,10 +25,11 @@ async def sse_events(content) -> AsyncIterator[str]:
 
 
 class HTTPDialogue:
-    def __init__(self, client: aiohttp.ClientSession, url: str, model: str):
+    def __init__(self, client: aiohttp.ClientSession, url: str, model: str, *, early_clause=False):
         self.client = client
         self.url = url
         self.model = model
+        self.early_clause = early_clause
 
     async def reply(self, question: str, history: History) -> AsyncIterator[str]:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -63,6 +65,9 @@ class HTTPDialogue:
                         finished = True
                     while buffered:
                         stop = SENTENCE_END.search(buffered, 7, MAX_PHRASE_LENGTH)
+                        if self.early_clause and not spoken:
+                            clause = CLAUSE_END.search(buffered, 7, stop.start() if stop else MAX_PHRASE_LENGTH)
+                            stop = clause or stop
                         if not stop and len(buffered) < MAX_PHRASE_LENGTH:
                             break
                         boundary = stop.end() if stop else MAX_PHRASE_LENGTH

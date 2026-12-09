@@ -30,6 +30,25 @@ async def fragments(pcm, sizes):
 
 
 class FeaturesTests(TestCase):
+    def test_first_batches_do_not_wait_for_a_full_steady_batch(self):
+        raw = np.zeros(882, dtype="<i2").tobytes()
+        for startup in (1, 2, 4):
+            with self.subTest(startup=startup):
+                state = PhraseFeatures()
+                batches = []
+                renderer = Mock(melspectrogram=lambda x: np.zeros((80, len(x)//200+1)),
+                                batch=lambda mel, start, first, count, mel_start: count)
+                for _ in range(26):
+                    state.push(raw, False)
+                    batches.extend(state.batches(renderer, 0, 4, False, startup))
+                    if not batches:
+                        # A full analysis window for the last frame in this batch is sufficient.
+                        last_column = (startup-1)*80//25
+                        self.assertLess(len(state.audio), (last_column+15)*200+400)
+                self.assertEqual(batches[:4//startup], [startup]*(4//startup))
+                self.assertGreater(len(batches), 4//startup)
+                self.assertEqual(set(batches[4//startup:]), {4})
+
     def test_irregular_blocks_match_complete_phrase_windows(self):
         rng = np.random.default_rng(313)
         # A centred STFT with the model's actual FFT/hop and pre-emphasis.
@@ -55,9 +74,9 @@ class FeaturesTests(TestCase):
             state = PhraseFeatures()
             for i in range(0, size, 467):
                 state.push(raw[i:i+467].tobytes(), False)
-                list(state.batches(renderer, 19, 4, False))
+                list(state.batches(renderer, 19, 4, False, first_batch=1))
             state.push(b"", True)
-            list(state.batches(renderer, 19, 4, True))
+            list(state.batches(renderer, 19, 4, True, first_batch=1))
             self.assertEqual(len(generated), (size+881)//882)
 
 

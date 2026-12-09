@@ -27,8 +27,10 @@ DEFAULT_LLM_URL = "http://127.0.0.1:19190/v1/chat/completions"
 
 def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActivityDetector], *,
                llm_url=DEFAULT_LLM_URL, llm_model="default_model", tts_url, tts_model, tts_voice,
-               avatar_url, avatar_input="phrase", tts_format="wav"):
+               avatar_url, avatar_input="phrase", tts_format="wav", early_clause=False, buffer_ms=320):
     async def index(request):
+        if buffer_ms != 320 and "buffer_ms" not in request.query:
+            raise web.HTTPFound(location=str(request.rel_url.update_query(buffer_ms=buffer_ms)))
         return web.FileResponse(ASSETS / "index.html")
 
     async def avatar_poster(request):
@@ -130,10 +132,12 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
         timeout = ClientTimeout(total=90, connect=5, sock_read=30)
         try:
             async with ClientSession(timeout=timeout) as client:
-                app[HTTP_DIALOGUE] = HTTPDialogue(client, llm_url, llm_model)
+                app[HTTP_DIALOGUE] = HTTPDialogue(client, llm_url, llm_model, early_clause=early_clause)
                 app[HTTP_SPEECH] = HTTPSpeech(client, tts_url, tts_model, tts_voice, tts_format)
-                avatar_class = StreamingHTTPAvatar if avatar_input == "stream" else HTTPAvatar
-                app[HTTP_AVATAR] = avatar_class(client, avatar_url)
+                if avatar_input == "phrase":
+                    app[HTTP_AVATAR] = HTTPAvatar(client, avatar_url)
+                else:
+                    app[HTTP_AVATAR] = StreamingHTTPAvatar(client, avatar_url, pipeline=avatar_input == "pipeline")
                 yield
         finally:
             recognizer.close()
@@ -165,8 +169,10 @@ if __name__ == "__main__":
     parser.add_argument("--tts-url", required=True, help="完整的 HTTP 语音合成接口地址")
     parser.add_argument("--tts-model", required=True, help="语音合成服务使用的模型名或路径")
     parser.add_argument("--tts-voice", required=True, help="语音合成服务使用的音色")
-    parser.add_argument("--avatar-input", choices=("phrase", "stream"), default="phrase",
-                        help="整句人物接口，或支持 /render-stream 的流式人物服务")
+    parser.add_argument("--buffer-ms", type=int, choices=(80, 160, 320), default=320,
+                        help="浏览器未指定缓冲参数时使用的音画预缓冲时长")
+    parser.add_argument("--avatar-input", choices=("phrase", "stream", "pipeline"), default="phrase",
+                        help="整句人物接口、流式接口，或提前发送下一个 PCM 包的流式接口")
     parser.add_argument("--tts-format", choices=("wav", "pcm"), default="wav",
                         help="整句 WAV，或带 X-PCM-Rate 响应头的流式单声道 PCM16")
     parser.add_argument("--avatar-url", required=True, help="人物驱动 HTTP 服务的基础地址")
@@ -177,6 +183,9 @@ if __name__ == "__main__":
                         help="包含 model.int8.onnx 和 tokens.txt 的识别模型目录")
     parser.add_argument("--vad-model", type=Path, required=True,
                         help="所选 VAD 的 ONNX 权重路径")
+    parser.add_argument("--early-clause", action="store_true", help="允许在第一个完整分句处开始朗读")
+    parser.add_argument("--vad-onset-ms", type=int, choices=(100, 150, 200), default=200,
+                        help="确认开口所需的最短语音时长")
     args = parser.parse_args()
     validate_endpoint(parser, "--llm-url", args.llm_url)
     validate_endpoint(parser, "--tts-url", args.tts_url)
@@ -191,8 +200,9 @@ if __name__ == "__main__":
         parser.error(f"{exc}。请安装 requirements.txt 中的依赖。")
     except (FileNotFoundError, ValueError) as exc:
         parser.error(str(exc))
-    app = create_app(recognizer, partial(SherpaVAD, args.vad_model, args.vad),
+    app = create_app(recognizer, partial(SherpaVAD, args.vad_model, args.vad, onset_ms=args.vad_onset_ms),
                      llm_url=args.llm_url, llm_model=args.llm_model, tts_url=args.tts_url,
                      tts_model=args.tts_model, tts_voice=args.tts_voice, avatar_url=args.avatar_url,
-                     avatar_input=args.avatar_input, tts_format=args.tts_format)
+                     avatar_input=args.avatar_input, tts_format=args.tts_format, early_clause=args.early_clause,
+                     buffer_ms=args.buffer_ms)
     web.run_app(app, host="127.0.0.1", port=args.port)

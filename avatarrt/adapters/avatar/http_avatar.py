@@ -1,8 +1,10 @@
 """Read JPEG frames from an independent avatar renderer."""
+import asyncio
 import base64
 import binascii
 import json
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 
 import aiohttp
 
@@ -74,8 +76,34 @@ class HTTPAvatar:
         raise RuntimeError("人物驱动服务提前结束，请重试")
 
 
+async def send_audio(ws, first, blocks):
+    block = first
+    while block is not None:
+        for pos in range(0, len(block), 4 * MEDIA_FRAME_BYTES):
+            part = block[pos:pos + 4 * MEDIA_FRAME_BYTES]
+            await ws.send_bytes(part)
+            yield part
+        block = await anext(blocks, None)
+
+
+async def one_packet_ahead(packets):
+    # Only the next packet may be in flight while the renderer finishes this one.
+    next_packet = asyncio.ensure_future(anext(packets, None))
+    try:
+        while (packet := await next_packet) is not None:
+            next_packet = asyncio.ensure_future(anext(packets, None))
+            yield packet
+    finally:
+        next_packet.cancel()
+        await asyncio.gather(next_packet, return_exceptions=True)
+
+
 class StreamingHTTPAvatar(HTTPAvatar):
     """One duplex connection per phrase. Each input block is acknowledged after its frames."""
+
+    def __init__(self, client, url, *, pipeline=False):
+        super().__init__(client, url)
+        self.pipeline = pipeline
 
     async def render_stream(self, blocks, phase):
         first = await anext(blocks)
@@ -103,15 +131,13 @@ class StreamingHTTPAvatar(HTTPAvatar):
                     index += 1
                     yield pcm, jpeg
 
-            block = first
-            while block is not None:
-                for pos in range(0, len(block), 4 * MEDIA_FRAME_BYTES):
-                    part = block[pos:pos + 4 * MEDIA_FRAME_BYTES]
-                    pending.extend(part)
-                    await ws.send_bytes(part)
-                    async for pair in receive("ready"):
-                        yield pair
-                block = await anext(blocks, None)
+            async with aclosing(send_audio(ws, first, blocks)) as packets:
+                stream = one_packet_ahead(packets) if self.pipeline else packets
+                async with aclosing(stream):
+                    async for part in stream:
+                        pending.extend(part)
+                        async for pair in receive("ready"):
+                            yield pair
             await ws.send_str("end")
             async for pair in receive("done"):
                 yield pair

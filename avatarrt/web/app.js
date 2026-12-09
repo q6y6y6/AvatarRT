@@ -1,9 +1,10 @@
+import { PlaybackSchedule } from "./playback-schedule.js";
 import { IdleLoop } from "./idle-loop.js";
 import { setupMicrophone } from "./microphone.js";
 
 const $ = id => document.getElementById(id);
 const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws");
-const prerollSeconds = 0.32;
+const schedule = new PlaybackSchedule(Number(new URLSearchParams(location.search).get("buffer_ms")));
 const canvas = $("avatar-frame");
 const picture = canvas.getContext("2d");
 const idle = new IdleLoop(unavailable => { $("poster-error").hidden = !unavailable; });
@@ -11,7 +12,7 @@ const transition = document.createElement("canvas");
 let mode, transitionAt;
 let callClosed = false;
 let audio, playback, active = 0, sequence = 0;
-let nextTime = 0, ended = false, response;
+let ended = false, response;
 let decoding = Promise.resolve(), displayedFrame;
 const playing = new Map();
 const buffered = [];
@@ -67,7 +68,7 @@ function reset(status) {
   buffered.length = 0;
   bufferedSeconds = 0;
   ended = false;
-  nextTime = 0;
+  schedule.reset();
   decoding = Promise.resolve();
   displayedFrame = undefined;
   $("status").textContent = status;
@@ -121,14 +122,10 @@ function queueMedia(msg) {
 function scheduleBufferedAudio() {
   if (!buffered.length) return;
 
-  const now = audio.currentTime;
-  if (nextTime <= now) {
-    if (!ended && bufferedSeconds < prerollSeconds) {
-      $("status").textContent = "正在缓冲音画";
-      return;
-    }
-    // Give a new run a scheduling lead. Adjacent buffers share the same boundary.
-    nextTime = now + 0.02;
+  let nextTime = schedule.reserve(audio.currentTime, bufferedSeconds, ended);
+  if (nextTime === null) {
+    $("status").textContent = "正在缓冲音画";
+    return;
   }
   for (const {buffer, bitmap, phase, turn, offset} of buffered) {
     const source = audio.createBufferSource();
@@ -179,6 +176,7 @@ function drawPlayingMedia() {
     if (frame.start <= now) {
       speaking = true;
       if (displayedFrame !== frame) {
+        frame.visibleUntilMs = performance.now() + (frame.end - now) * 1000;
         idle.follow(frame.phase);
         idle.frame(frame.phase);
         present(frame.bitmap, "speech");
@@ -198,11 +196,17 @@ function drawPlayingMedia() {
 
 function animate() {
   if (callClosed) return;
-  if (!playing.size || !drawPlayingMedia()) {
-    const frame = idle.next();
+  const speaking = playing.size > 0 && drawPlayingMedia();
+  if (!speaking && !schedule.holdSpeechPose(active, displayedFrame, performance.now())) {
+    const leavingSpeech = mode === "speech";
+    const frame = idle.next() || (leavingSpeech && idle.frame(0));
     if (frame && (displayedFrame !== frame || transitionAt !== undefined)) {
       present(frame, "idle");
       displayedFrame = frame;
+    } else if (leavingSpeech && !frame) {
+      picture.clearRect(0, 0, canvas.width, canvas.height);
+      displayedFrame = mode = transitionAt = undefined;
+      $("poster-error").hidden = false;
     }
   }
   requestAnimationFrame(animate);
@@ -283,7 +287,7 @@ async function submitTranscript({text, capture, revision}) {
       ws.send(JSON.stringify({
         type: "ask",
         turn,
-        start_frame: idle.phase(prerollSeconds),
+        start_frame: idle.phase(schedule.initial),
         voice: {capture, revision},
       }));
     }

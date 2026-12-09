@@ -5,9 +5,12 @@ import base64
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter_ns
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -68,7 +71,11 @@ def render_device(device, original):
 
 class Wav2LipRenderer:
     def __init__(self, video, weights, engine_root, detector_weights, directory, original_root=None,
-                 device="default"):
+                 device="default", prefetch_face=False, frame_timings=None):
+        if prefetch_face and original_root is not None:
+            raise ValueError("--prefetch-face 仅支持 Wav2Lip256")
+        self.frame_timings = frame_timings
+        self.prefetch_face = prefetch_face
         self.device = render_device(device, original_root is not None)
         self.face_size = 96 if original_root else 256
         for path in (video, weights, detector_weights):
@@ -137,25 +144,106 @@ class Wav2LipRenderer:
         model_input = np.concatenate((masked, faces), axis=3).transpose(0, 3, 1, 2)
         return torch.from_numpy(model_input.astype(np.float32) / 255).to(self.device)
 
+    def frame_indices(self, start_frame, first, count):
+        period = max(1, 2 * (self.frame_count - 1))
+        cycle = [(start_frame + pos) % period for pos in range(first, first + count)]
+        return [min(index, period - index) for index in cycle]
+
+    @torch.inference_mode()
+    def opening_faces(self, start_frame, trace=None):
+        if trace is not None:
+            trace["prefetch_begin_ns"] = self.timing_point()
+        indices = self.frame_indices(start_frame, 0, 2)
+        x = self.face_tensor([self.read_frame(i) for i in indices], indices)
+        if trace is not None:
+            trace["prefetch_inputs_ns"] = self.timing_point()
+        levels = []
+        for block in self.model.face_encoder_blocks:
+            x = block(x)
+            levels.append(x)
+        if trace is not None:
+            trace["prefetch_end_ns"] = self.timing_point()
+        return levels
+
+    def decode_faces(self, audio, levels, first, count):
+        x = self.model.audio_encoder(audio)
+        for block, cached in zip(self.model.face_decoder_blocks, reversed(levels), strict=True):
+            x = torch.cat((block(x), cached[first:first + count]), dim=1)
+        return self.model.output_block(x)
+
     def features(self, pcm):
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
         samples = soxr.resample(samples, RATE, MODEL_RATE)
         # The model needs a 16-column look-ahead window, including at the end of the phrase.
         return self.melspectrogram(np.pad(samples, (0, MODEL_RATE // 5))).astype(np.float32)
 
+    def timing_point(self):
+        if self.device == "cuda":
+            torch.cuda.synchronize()
+        elif self.device == "mps":
+            torch.mps.synchronize()
+        return perf_counter_ns()
+
+    def profile_forward(self, trace, audio, frames, indices, opening_faces, first, count):
+        # Hooks time the real forward path without reimplementing it in the probe.
+        with ExitStack() as stack:
+            stages = [(self.model.audio_encoder, self.model.audio_encoder, "audio"),
+                      (self.model.face_decoder_blocks[0], self.model.output_block, "decoder")]
+            if opening_faces is None:
+                stages.append((self.model.face_encoder_blocks[0], self.model.face_encoder_blocks[-1], "face"))
+            for begin, end, name in stages:
+                def start_hook(_module, _args, key=name):
+                    trace[key + "_begin_ns"] = self.timing_point()
+                def end_hook(_module, _args, _output, key=name):
+                    trace[key + "_end_ns"] = self.timing_point()
+                stack.callback(begin.register_forward_pre_hook(start_hook).remove)
+                stack.callback(end.register_forward_hook(end_hook).remove)
+            if opening_faces is None:
+                face = self.face_tensor(frames, indices)
+                trace["inputs_ready_ns"] = self.timing_point()
+                return self.model(audio, face)
+            trace["inputs_ready_ns"] = self.timing_point()
+            return self.decode_faces(audio, opening_faces, first, count)
+
     @torch.inference_mode()
-    def batch(self, mel, start_frame, first, count, mel_start=0):
+    def batch(self, mel, start_frame, first, count, mel_start=0, opening_faces=None, trace=None):
         positions = range(first, first + count)
-        period = max(1, 2 * (self.frame_count - 1))
-        cycle = [(start_frame + position) % period for position in positions]
-        indices = [min(index, period - index) for index in cycle]
+        indices = self.frame_indices(start_frame, first, count)
         columns = [position * 80 // AVATAR_FPS - mel_start for position in positions]
         windows = np.stack([mel[:, column:column + 16] for column in columns])
+        timing = trace is not None
+        if timing:
+            trace = trace.copy()
+            trace["frame_input_ns"] = perf_counter_ns()
         frames = [self.read_frame(index) for index in indices]
-        prediction = self.model(torch.from_numpy(windows[:, None]).to(self.device), self.face_tensor(frames, indices))
+        if timing:
+            trace["source_read_ns"] = perf_counter_ns()
+        audio = torch.from_numpy(windows[:, None]).to(self.device)
+        if timing:
+            prediction = self.profile_forward(trace, audio, frames, indices, opening_faces, first, count)
+        elif opening_faces is None:
+            prediction = self.model(audio, self.face_tensor(frames, indices))
+        else:
+            prediction = self.decode_faces(audio, opening_faces, first, count)
         patches = prediction.permute(0, 2, 3, 1).mul(255).clamp(0, 255).byte().cpu().numpy()
-        return [encode_jpeg(self.composite(frame, index, patch))
-                for frame, index, patch in zip(frames, indices, patches, strict=True)]
+        if timing:
+            trace["patch_cpu_ns"] = perf_counter_ns()
+        images = []
+        for pos, (frame, index, patch) in enumerate(zip(frames, indices, patches, strict=True)):
+            if timing and first + pos < 6:
+                blend = perf_counter_ns()
+                image = self.composite(frame, index, patch)
+                jpeg = perf_counter_ns()
+                images.append(encode_jpeg(image))
+                self.frame_timings.write(json.dumps(dict(
+                    trace, phase=start_frame, first=first, count=count, frame=first + pos, source=index,
+                    blend_begin_ns=blend, jpeg_begin_ns=jpeg, ready_ns=perf_counter_ns(),
+                )) + "\n")
+            else:
+                images.append(encode_jpeg(self.composite(frame, index, patch)))
+        if timing:
+            self.frame_timings.flush()
+        return images
 
     def composite(self, frame, index, patch):
         x1, y1, x2, y2 = self.boxes[index]
@@ -170,7 +258,9 @@ class Wav2LipRenderer:
         return frame
 
 
-def create_app(renderer):
+def create_app(renderer, first_batch=BATCH_SIZE, *, stream_batch=BATCH_SIZE, profile=False):
+    if first_batch > stream_batch:
+        raise ValueError("流式首批不能大于稳态批量")
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wav2lip")
     render_lock = asyncio.Lock()
 
@@ -233,31 +323,65 @@ def create_app(renderer):
         features = PhraseFeatures()
         loop = asyncio.get_running_loop()
 
-        def process(pcm, final):
-            features.push(pcm, final)
-            return [jpeg for batch in features.batches(renderer, start, BATCH_SIZE, final) for jpeg in batch]
+        trace = None
+        if profile:
+            trace = {"request": request.query.get("trace_id") or uuid4().hex, "phase_ns": perf_counter_ns()}
+
+        # Start once the peer supplies the phase, while it sends the initial PCM.
+        encoder_trace = {} if profile else None
+        opening = (loop.run_in_executor(executor, renderer.opening_faces, start, encoder_trace)
+                   if renderer.prefetch_face and first_batch <= 2 else None)
+
+        def process(final):
+            yield from features.batches(renderer, start, stream_batch, final, first_batch, trace)
 
         index = 0
-        async for msg in ws:
-            final = msg.type == web.WSMsgType.TEXT and msg.data == "end"
-            if final:
-                pcm = b""
-            elif msg.type == web.WSMsgType.BINARY:
-                pcm = msg.data
-            else:
-                break
-            if ((not final and not pcm) or len(pcm) % 2 or (final and not features.size)
-                    or features.size + len(pcm) > MAX_AVATAR_AUDIO_BYTES):
-                await ws.close(code=1008, message=b"Invalid PCM")
-                return ws
-            async with render_lock:
-                frames = await loop.run_in_executor(executor, process, pcm, final)
-            for frame in frames:
-                await ws.send_bytes(index.to_bytes(4, "big") + frame)
-                index += 1
-            await ws.send_str("done" if final else "ready")
-            if final:
-                break
+        try:
+            async for msg in ws:
+                final = msg.type == web.WSMsgType.TEXT and msg.data == "end"
+                if final:
+                    pcm = b""
+                elif msg.type == web.WSMsgType.BINARY:
+                    pcm = msg.data
+                else:
+                    break
+                if ((not final and not pcm) or len(pcm) % 2 or (final and not features.size)
+                        or features.size + len(pcm) > MAX_AVATAR_AUDIO_BYTES):
+                    await ws.close(code=1008, message=b"Invalid PCM")
+                    return ws
+                if trace is not None and index < 6:
+                    trace.setdefault("first_packet_ns", perf_counter_ns())
+                    trace["context_packet_ns"] = perf_counter_ns()
+                features.push(pcm, final)
+                if not features.next_batch(stream_batch, final, first_batch) and not final:
+                    await ws.send_str("ready")
+                    continue
+                if trace is not None and index < 6:
+                    trace["context_ready_ns"] = perf_counter_ns()
+                if opening is not None:
+                    features.opening_faces = await opening
+                    opening = None
+                    if profile:
+                        trace.update(encoder_trace)
+                batches = process(final)
+                while True:
+                    async with render_lock:
+                        frames = await loop.run_in_executor(executor, next, batches, None)
+                    if frames is None:
+                        break
+                    for frame in frames:
+                        await ws.send_bytes(index.to_bytes(4, "big") + frame)
+                        index += 1
+                await ws.send_str("done" if final else "ready")
+                if final:
+                    break
+        finally:
+            if opening is not None:
+                # A queued prefetch can be cancelled; a running batch owns only its two frames.
+                if not opening.cancel() and not opening.cancelled():
+                    opening.exception()
+            # The request owns features. An already-running executor batch releases
+            # its references when it returns; do not mutate it across threads.
         await ws.close()
         return ws
 
@@ -282,11 +406,22 @@ if __name__ == "__main__":
     parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--detector-weights", type=Path, required=True)
     parser.add_argument("--port", type=int, default=19184)
+    parser.add_argument("--prefetch-face", action="store_true", help="流式首批为 1 或 2 帧时预编码本句前两帧（Wav2Lip256）")
+    parser.add_argument("--frame-timings", type=argparse.FileType("a", encoding="utf-8"),
+                        help="将渲染批量与逐帧合成耗时追加到 JSONL 文件")
+    parser.add_argument("--stream-batch", type=int, choices=(2, BATCH_SIZE), default=BATCH_SIZE,
+                        help="流式稳态推理批量，整句接口不受影响")
+    parser.add_argument("--first-batch", type=int, choices=(1, 2, BATCH_SIZE), default=BATCH_SIZE,
+                        help="流式句段开头的推理批量，之后恢复常规批量")
     args = parser.parse_args()
+    if args.first_batch > args.stream_batch:
+        parser.error("--first-batch 不能大于 --stream-batch")
     with TemporaryDirectory(prefix="avatarrt-frames-") as directory:
         try:
             renderer = Wav2LipRenderer(args.video, args.weights, args.engine_root, args.detector_weights,
-                                       Path(directory), args.original_root, args.device)
+                                       Path(directory), args.original_root, args.device, args.prefetch_face,
+                                       args.frame_timings)
         except (FileNotFoundError, ValueError, RuntimeError) as exc:
             parser.error(str(exc))
-        web.run_app(create_app(renderer), host="127.0.0.1", port=args.port, handler_cancellation=True)
+        web.run_app(create_app(renderer, args.first_batch, stream_batch=args.stream_batch,
+                               profile=args.frame_timings is not None), host="127.0.0.1", port=args.port, handler_cancellation=True)

@@ -11,7 +11,7 @@ WINDOW_SIZES = {"silero": 512, "ten": 256}
 
 
 class SherpaVAD:
-    def __init__(self, vad_path, model="silero"):
+    def __init__(self, vad_path, model="silero", *, onset_ms=200):
         import sherpa_onnx
 
         config = sherpa_onnx.VadModelConfig()
@@ -21,7 +21,7 @@ class SherpaVAD:
         settings.model = str(vad_path)
         settings.window_size = self.window
         settings.min_silence_duration = END_SILENCE_SECONDS
-        settings.min_speech_duration = 0.2
+        settings.min_speech_duration = onset_ms / 1000
         settings.max_speech_duration = 30
         self._detector = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=35)
 

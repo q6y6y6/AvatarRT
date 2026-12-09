@@ -62,6 +62,22 @@ class HTTPDialogueTests(unittest.IsolatedAsyncioTestCase):
             {"role": "user", "content": "继续"},
         ])
 
+    async def test_first_clause_preserves_decimals_and_later_sentence_boundaries(self):
+        pieces = ["今天10：", "30的价格是3.", "14元一份，", "再给出两步，分别说明。", "好。"]
+
+        async def respond(request):
+            response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await response.prepare(request)
+            for piece in pieces:
+                await send_chunk(response, piece)
+            await response.write(b"data: [DONE]\n\n")
+            return response
+
+        dialogue = await self.adapter(respond)
+        dialogue.early_clause = True
+        phrases = [part async for part in dialogue.reply("价格", ())]
+        self.assertEqual(phrases, ["今天10：30的价格是3.14元一份，", "再给出两步，分别说明。", "好。"])
+
     async def test_interruption_closes_upstream_while_tts_is_waiting(self):
         speaking = asyncio.Event()
         disconnected = asyncio.Event()

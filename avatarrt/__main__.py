@@ -8,11 +8,12 @@ from urllib.parse import urlsplit
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
 from .adapters import Recognizer, VoiceActivityDetector
+from .adapters.asr.paraformer import Paraformer
 from .adapters.asr.sensevoice import SenseVoice
 from .adapters.avatar.http_avatar import HTTPAvatar
 from .adapters.dialogue.http_dialogue import HTTPDialogue
 from .adapters.tts.http_speech import HTTPSpeech
-from .adapters.vad.silero import Silero, validate_silero_model
+from .adapters.vad.sherpa import WINDOW_SIZES, SherpaVAD, validate_vad_model
 from .session import Session
 from .voice_input import VoiceInput
 
@@ -20,6 +21,7 @@ ASSETS = Path(__file__).with_name("web")
 HTTP_DIALOGUE = web.AppKey("http_dialogue", HTTPDialogue)
 HTTP_SPEECH = web.AppKey("http_speech", HTTPSpeech)
 HTTP_AVATAR = web.AppKey("http_avatar", HTTPAvatar)
+RECOGNIZERS = {"sensevoice": SenseVoice, "paraformer": Paraformer}
 DEFAULT_LLM_URL = "http://127.0.0.1:19190/v1/chat/completions"
 
 
@@ -164,10 +166,12 @@ if __name__ == "__main__":
     parser.add_argument("--tts-voice", required=True, help="语音合成服务使用的音色")
     parser.add_argument("--avatar-url", required=True, help="人物驱动 HTTP 服务的基础地址")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--asr", choices=RECOGNIZERS, default="sensevoice")
+    parser.add_argument("--vad", choices=WINDOW_SIZES, default="silero")
     parser.add_argument("--asr-model-dir", type=Path, required=True,
-                        help="包含 model.int8.onnx 和 tokens.txt 的 SenseVoice 目录")
+                        help="包含 model.int8.onnx 和 tokens.txt 的识别模型目录")
     parser.add_argument("--vad-model", type=Path, required=True,
-                        help="silero_vad.onnx 的文件路径")
+                        help="所选 VAD 的 ONNX 权重路径")
     args = parser.parse_args()
     validate_endpoint(parser, "--llm-url", args.llm_url)
     validate_endpoint(parser, "--tts-url", args.tts_url)
@@ -176,13 +180,13 @@ if __name__ == "__main__":
         if not getattr(args, name).strip():
             parser.error(f"--{name.replace('_', '-')} 不能为空")
     try:
-        validate_silero_model(args.vad_model)
-        recognizer = SenseVoice(args.asr_model_dir)
+        validate_vad_model(args.vad_model, args.vad)
+        recognizer = RECOGNIZERS[args.asr](args.asr_model_dir)
     except ModuleNotFoundError as exc:
         parser.error(f"{exc}。请安装 requirements.txt 中的依赖。")
     except (FileNotFoundError, ValueError) as exc:
         parser.error(str(exc))
-    app = create_app(recognizer, partial(Silero, args.vad_model),
+    app = create_app(recognizer, partial(SherpaVAD, args.vad_model, args.vad),
                      llm_url=args.llm_url, llm_model=args.llm_model, tts_url=args.tts_url,
                      tts_model=args.tts_model, tts_voice=args.tts_voice, avatar_url=args.avatar_url)
     web.run_app(app, host="127.0.0.1", port=args.port)

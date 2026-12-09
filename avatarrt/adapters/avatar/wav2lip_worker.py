@@ -1,4 +1,4 @@
-"""A local HTTP renderer using an external Wav2Lip256 model checkout."""
+"""A local HTTP renderer for Wav2Lip256 and the original 96-pixel Wav2Lip."""
 import argparse
 import asyncio
 import base64
@@ -17,7 +17,6 @@ from aiohttp import web
 
 from ..contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, MAX_JPEG_BYTES, MEDIA_FRAME_BYTES, RATE
 
-FACE_SIZE = 256
 MODEL_RATE = 16000
 BATCH_SIZE = 4
 
@@ -56,9 +55,11 @@ def cache_video(path, directory):
 
 
 class Wav2LipRenderer:
-    def __init__(self, video, weights, engine_root, detector_weights, directory):
-        if not torch.backends.mps.is_available():
+    def __init__(self, video, weights, engine_root, detector_weights, directory, original_root=None):
+        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
+        if original_root is None and self.device != "mps":
             raise RuntimeError("当前进程无法访问 Metal MPS")
+        self.face_size = 96 if original_root else 256
         for path in (video, weights, detector_weights):
             if not path.is_file():
                 raise FileNotFoundError(path)
@@ -68,7 +69,20 @@ class Wav2LipRenderer:
         sys.path.insert(0, str(engine_root.resolve()))
         from avatars.wav2lip.audio import melspectrogram
         from avatars.wav2lip.face_detection.detection.sfd.sfd_detector import SFDDetector
-        from avatars.wav2lip.models import Wav2Lip
+
+        if original_root is None:
+            from avatars.wav2lip.models import Wav2Lip
+
+            checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
+            state = {key.removeprefix("module."): value for key, value in checkpoint["state_dict"].items()}
+        else:
+            if not (original_root / "models" / "wav2lip.py").is_file():
+                raise ValueError(f"找不到原版 Wav2Lip 模型源码：{original_root}")
+            sys.path.insert(0, str(original_root.resolve()))
+            from models.wav2lip import Wav2Lip
+
+            # The upstream SD-NOGAN release packages its weights in TorchScript.
+            state = torch.jit.load(str(weights), map_location="cpu").state_dict()
 
         self.melspectrogram = melspectrogram
         self.directory = directory
@@ -76,11 +90,9 @@ class Wav2LipRenderer:
         self.boxes = self.detect_faces(SFDDetector(
             "cpu", path_to_detector=str(detector_weights)))
 
-        checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
         self.model = Wav2Lip()
-        self.model.load_state_dict({key.removeprefix("module."): value
-                                    for key, value in checkpoint["state_dict"].items()})
-        self.model = self.model.to("mps").eval()
+        self.model.load_state_dict(state)
+        self.model = self.model.to(self.device).eval()
         self.batch(self.features(bytes(MEDIA_FRAME_BYTES * BATCH_SIZE)), 0, 0, BATCH_SIZE)
 
     def read_frame(self, index):
@@ -107,12 +119,12 @@ class Wav2LipRenderer:
         faces = []
         for frame, index in zip(frames, indices, strict=True):
             x1, y1, x2, y2 = self.boxes[index]
-            faces.append(cv2.resize(frame[y1:y2, x1:x2], (FACE_SIZE, FACE_SIZE)))
+            faces.append(cv2.resize(frame[y1:y2, x1:x2], (self.face_size, self.face_size)))
         faces = np.stack(faces)
         masked = faces.copy()
-        masked[:, FACE_SIZE // 2:] = 0
+        masked[:, self.face_size // 2:] = 0
         model_input = np.concatenate((masked, faces), axis=3).transpose(0, 3, 1, 2)
-        return torch.from_numpy(model_input.astype(np.float32) / 255).to("mps")
+        return torch.from_numpy(model_input.astype(np.float32) / 255).to(self.device)
 
     def features(self, pcm):
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
@@ -129,7 +141,7 @@ class Wav2LipRenderer:
         columns = [position * 80 // AVATAR_FPS for position in positions]
         windows = np.stack([mel[:, column:column + 16] for column in columns])
         frames = [self.read_frame(index) for index in indices]
-        prediction = self.model(torch.from_numpy(windows[:, None]).to("mps"), self.face_tensor(frames, indices))
+        prediction = self.model(torch.from_numpy(windows[:, None]).to(self.device), self.face_tensor(frames, indices))
         patches = prediction.permute(0, 2, 3, 1).mul(255).clamp(0, 255).byte().cpu().numpy()
         return [encode_jpeg(self.composite(frame, index, patch))
                 for frame, index, patch in zip(frames, indices, patches, strict=True)]
@@ -152,7 +164,8 @@ def create_app(renderer):
     render_lock = asyncio.Lock()
 
     async def health(_request):
-        return web.json_response({"ready": True, "fps": AVATAR_FPS, "source_frames": renderer.frame_count})
+        return web.json_response({"ready": True, "fps": AVATAR_FPS, "source_frames": renderer.frame_count,
+                                  "face_size": renderer.face_size, "device": renderer.device})
 
     @lru_cache(maxsize=64)
     def idle_jpeg(index):
@@ -209,7 +222,8 @@ def create_app(renderer):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="AvatarRT Wav2Lip256 人物驱动")
+    parser = argparse.ArgumentParser(description="AvatarRT Wav2Lip 人物驱动")
+    parser.add_argument("--original-root", type=Path, help="使用原版 96×96 模型源码及官方 SD-NOGAN 权重")
     parser.add_argument("--video", type=Path, required=True)
     parser.add_argument("--weights", type=Path, required=True)
     parser.add_argument("--engine-root", type=Path, required=True)
@@ -218,7 +232,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with TemporaryDirectory(prefix="avatarrt-frames-") as directory:
         try:
-            renderer = Wav2LipRenderer(args.video, args.weights, args.engine_root, args.detector_weights, Path(directory))
+            renderer = Wav2LipRenderer(args.video, args.weights, args.engine_root, args.detector_weights,
+                                       Path(directory), args.original_root)
         except (FileNotFoundError, ValueError, RuntimeError) as exc:
             parser.error(str(exc))
         web.run_app(create_app(renderer), host="127.0.0.1", port=args.port, handler_cancellation=True)

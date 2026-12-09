@@ -37,6 +37,11 @@ if [[ $1 == stop ]]; then
   exit 0
 fi
 
+avatar_input=${AVATARRT_AVATAR_INPUT:-stream}
+tts_format=${AVATARRT_TTS_FORMAT:-pcm}
+case $avatar_input in phrase|stream) ;; *) echo "AVATARRT_AVATAR_INPUT must be phrase or stream" >&2; exit 2 ;; esac
+case $tts_format in wav|pcm) ;; *) echo "AVATARRT_TTS_FORMAT must be wav or pcm" >&2; exit 2 ;; esac
+
 smi=$(command -v nvidia-smi || echo /usr/lib/wsl/lib/nvidia-smi)
 created=()
 launch_id=$(cat /proc/sys/kernel/random/uuid)
@@ -102,5 +107,6 @@ launch avatar 19383 /health "$py" -m avatarrt.adapters.avatar.wav2lip_worker --d
   --detector-weights "$root/models/s3fd-619a316812.pth"
 launch web 19380 / "$py" -m avatarrt --port 19380 --llm-url http://127.0.0.1:19381/v1/chat/completions \
   --llm-model "$llm" --tts-url http://127.0.0.1:19382/v1/audio/speech --tts-model "$tts" --tts-voice Serena \
+  --avatar-input "$avatar_input" --tts-format "$tts_format" \
   --avatar-url http://127.0.0.1:19383 --asr-model-dir "$root/models/sensevoice-small-int8" \
   --vad-model "$root/models/silero_vad.onnx"

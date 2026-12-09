@@ -19,36 +19,47 @@ class QwenSpeech:
         self.engine = FasterQwen3TTS.from_pretrained(str(directory), device="cuda",
                                                      dtype=torch.bfloat16, max_seq_len=1024)
 
-    def synthesize(self, text, voice, cancelled):
+    def chunks(self, text, voice, cancelled):
         stream = self.engine.generate_custom_voice_streaming(
             text=text, language="Chinese", speaker=voice, chunk_size=12,
             max_new_tokens=768, non_streaming_mode=True)
-        chunks = []
         rate = None
         try:
             for pcm, chunk_rate, _ in stream:
                 if cancelled.is_set():
-                    return b""
+                    return
                 if rate is None:
                     rate = chunk_rate
                 if rate != chunk_rate:
                     raise ValueError("模型在同一句中改变了采样率")
                 if len(pcm):
-                    chunks.append(np.asarray(pcm).reshape(-1))
+                    samples = np.asarray(pcm).reshape(-1)
+                    yield np.rint(np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes(), rate
         finally:
             stream.close()
-        if not chunks:
-            raise ValueError("模型未返回语音")
+
+    def synthesize(self, text, voice, cancelled):
         output = BytesIO()
-        with wave.open(output, "wb") as wav:
-            wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
-            samples = np.concatenate(chunks)
-            wav.writeframes(np.rint(np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+        chunks = self.chunks(text, voice, cancelled)
+        first = next(chunks, None)
+        if first is None:
+            if cancelled.is_set():
+                return b""
+            raise ValueError("模型未返回语音")
+        try:
+            with wave.open(output, "wb") as wav:
+                wav.setparams((1, 2, first[1], 0, "NONE", "not compressed"))
+                wav.writeframesraw(first[0])
+                for pcm, _ in chunks:
+                    wav.writeframesraw(pcm)
+        finally:
+            chunks.close()
         return output.getvalue()
 
 
 def create_app(engine, name, voice):
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qwen-tts")
+    synthesis_lock = asyncio.Lock()
 
     async def speech(request):
         try:
@@ -59,12 +70,30 @@ def create_app(engine, name, voice):
                 or not isinstance(data.get("input"), str) or not data["input"].strip()):
             raise web.HTTPBadRequest(text="需要已加载的模型、预设音色和有效文本")
         cancelled = Event()
-        try:
-            wav = await asyncio.get_running_loop().run_in_executor(
-                executor, engine.synthesize, data["input"], voice, cancelled)
-        finally:
-            cancelled.set()
-        return web.Response(body=wav, content_type="audio/wav")
+        loop = asyncio.get_running_loop()
+        async with synthesis_lock:
+            if data.get("stream") is True and data.get("response_format") == "pcm":
+                chunks = engine.chunks(data["input"], voice, cancelled)
+                try:
+                    part = await loop.run_in_executor(executor, next, chunks, None)
+                    if part is None:
+                        raise web.HTTPBadGateway(text="模型未返回语音")
+                    response = web.StreamResponse(headers={"Content-Type": "application/octet-stream",
+                                                           "X-PCM-Rate": str(part[1])})
+                    await response.prepare(request)
+                    while part is not None:
+                        await response.write(part[0])
+                        part = await loop.run_in_executor(executor, next, chunks, None)
+                    await response.write_eof()
+                    return response
+                finally:
+                    cancelled.set()
+                    await loop.run_in_executor(executor, chunks.close)
+            try:
+                wav = await loop.run_in_executor(executor, engine.synthesize, data["input"], voice, cancelled)
+            finally:
+                cancelled.set()
+            return web.Response(body=wav, content_type="audio/wav")
 
     async def health(_request):
         return web.json_response({"model": name, "voice": voice, "device": "cuda"})

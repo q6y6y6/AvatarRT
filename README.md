@@ -20,6 +20,7 @@ AvatarRT 是一个面向实时数字人对话的模块化推理与交互框架�
 - [架构与模型接入](docs/architecture.md)涵盖模块边界、人物驱动接口和回归测试。
 - [模块替换验证](docs/module-swaps.md)列出五类模块的启动参数、实测结果和验证范围。
 - [RTX 3060 同机对照](docs/rtx3060-comparison.md)列出 AvatarRT 与 LiveTalking 的播放延迟、插话结果和显存占用。
+- [首音优化复测](docs/first-audio-3060.md)比较整句渲染、流式人物驱动和流式语音合成，给出 RTX 3060 的推荐配置。
 - 项目设计参考 [LiveTalking](https://github.com/lipku/LiveTalking) 和 [OpenAvatarChat](https://github.com/HumanAIGC-Engineering/OpenAvatarChat)。
 
 ## 许可证

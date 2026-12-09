@@ -3,25 +3,15 @@ import asyncio
 import base64
 import logging
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import aclosing
 from time import monotonic
 
-from .adapters.contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, MEDIA_FRAME_BYTES, RATE, Avatar, Dialogue, Speech
+from .adapters.avatar.phrase import render_phrase
+from .adapters.contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, RATE, Avatar, Dialogue, Speech, closing_stream
 
 logger = logging.getLogger(__name__)
 CLOSE_TIMEOUT = 1.0
 MEDIA_AHEAD_SAMPLES = RATE
-
-
-@asynccontextmanager
-async def closing_stream(iterator):
-    """Close adapters that expose aclose, including async generators."""
-    try:
-        yield iterator
-    finally:
-        close = getattr(iterator, "aclose", None)
-        if close is not None:
-            await close()
 
 
 class Session:
@@ -99,10 +89,35 @@ class Session:
             if pending:
                 logger.warning("%d turn task(s) still stopping after session close", len(pending))
 
+    async def _phrase_audio(self, phrase, turn):
+        size = 0
+        async with closing_stream(self.speech.synthesize(phrase)) as blocks:
+            async for block in blocks:
+                if self.active != turn:
+                    raise RuntimeError("轮次已结束")
+                if not block or len(block) % 2:
+                    raise ValueError("PCM 块必须包含完整的 16 位样本")
+                size += len(block)
+                if size > MAX_AVATAR_AUDIO_BYTES:
+                    raise ValueError("单个合成句段超过 60 秒")
+                yield block
+        if not size:
+            raise ValueError("语音合成未返回音频")
+
     async def _answer(self, turn, question, start_frame, started_at):
         answer = []
         offset = 0
         frame_index = 0
+
+        def phase():
+            nonlocal start_frame, frame_index
+            if self.active != turn:
+                raise RuntimeError("轮次已结束")
+            if start_frame is not None:
+                frame_index = start_frame + round((monotonic() - started_at) * AVATAR_FPS)
+                start_frame = None
+            return frame_index
+
         try:
             async with closing_stream(self.dialogue.reply(question, tuple(self.history))) as phrases:
                 async for phrase in phrases:
@@ -110,45 +125,19 @@ class Session:
                         return
                     answer.append(phrase)
                     await self._emit(dict(type="text", turn=turn, text=phrase))
-                    audio = bytearray()
-                    async with closing_stream(self.speech.synthesize(phrase)) as samples:
-                        async for pcm in samples:
-                            if self.active != turn:
-                                return
-                            if not pcm or len(pcm) % 2:
-                                raise ValueError("PCM 块必须包含完整的 16 位样本")
-                            if len(audio) + len(pcm) > MAX_AVATAR_AUDIO_BYTES:
-                                raise ValueError("单个合成句段超过 60 秒")
-                            audio.extend(pcm)
-                    if self.active != turn:
-                        return
-                    if not audio:
-                        raise ValueError("语音合成未返回音频")
-                    # The browser keeps animating while the dialogue and TTS models run.
-                    if start_frame is not None:
-                        frame_index = start_frame + round((monotonic() - started_at) * AVATAR_FPS)
-                        start_frame = None
-                    sent = 0
-                    async with closing_stream(self.avatar.render(bytes(audio), frame_index)) as frames:
-                        async for jpeg in frames:
-                            if self.active != turn:
-                                return
-                            pcm = audio[sent:sent + MEDIA_FRAME_BYTES]
-                            if not pcm:
-                                raise ValueError("人物驱动返回了多余画面")
-                            end_offset = offset + len(pcm) // 2
-                            if not await self.wait_for_media_slot(turn, end_offset):
-                                return
-                            self.sent_samples = end_offset
-                            await self._emit(dict(type="media", turn=turn, offset=offset, rate=RATE,
-                                                 source_frame=frame_index,
-                                                 pcm=base64.b64encode(pcm).decode(),
-                                                 jpeg=base64.b64encode(jpeg).decode()))
-                            offset = end_offset
-                            sent += len(pcm)
-                            frame_index += 1
-                    if self.active == turn and sent != len(audio):
-                        raise ValueError("人物驱动画面提前结束")
+                    async with aclosing(self._phrase_audio(phrase, turn)) as samples:
+                        async with closing_stream(render_phrase(self.avatar, samples, phase)) as frames:
+                            async for pcm, jpeg in frames:
+                                end_offset = offset + len(pcm) // 2
+                                if not await self.wait_for_media_slot(turn, end_offset):
+                                    return
+                                self.sent_samples = end_offset
+                                await self._emit(dict(type="media", turn=turn, offset=offset, rate=RATE,
+                                                      source_frame=frame_index,
+                                                      pcm=base64.b64encode(pcm).decode(),
+                                                      jpeg=base64.b64encode(jpeg).decode()))
+                                offset = end_offset
+                                frame_index += 1
             if self.active == turn:
                 self.pending = question, "".join(answer)
                 await self._emit(dict(type="end", turn=turn))

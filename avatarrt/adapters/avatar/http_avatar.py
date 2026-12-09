@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 
 import aiohttp
 
-from ..contracts import AVATAR_FPS, MAX_JPEG_BYTES
+from ..contracts import AVATAR_FPS, MAX_JPEG_BYTES, MEDIA_FRAME_BYTES
 
 RENDER_TIMEOUT = aiohttp.ClientTimeout(total=120, connect=3, sock_read=15)
 POSTER_TIMEOUT = aiohttp.ClientTimeout(total=3)
@@ -72,3 +72,48 @@ class HTTPAvatar:
         except (ValueError, TypeError, KeyError, binascii.Error) as exc:
             raise RuntimeError("人物驱动服务返回无效视频帧") from exc
         raise RuntimeError("人物驱动服务提前结束，请重试")
+
+
+class StreamingHTTPAvatar(HTTPAvatar):
+    """One duplex connection per phrase. Each input block is acknowledged after its frames."""
+
+    async def render_stream(self, blocks, phase):
+        first = await anext(blocks)
+        pending = bytearray()
+        index = 0
+        async with self.client.ws_connect(
+            f"{self.url}/render-stream", params={"start_frame": phase()}, max_msg_size=MAX_JPEG_BYTES + 5,
+        ) as ws:
+            async def receive(marker):
+                nonlocal index
+                while True:
+                    msg = await ws.receive(timeout=15)
+                    if msg.type == aiohttp.WSMsgType.TEXT and msg.data == marker:
+                        return
+                    if msg.type != aiohttp.WSMsgType.BINARY:
+                        raise ValueError("人物驱动流提前结束或返回无效标记")
+                    packet = msg.data
+                    jpeg = packet[4:]
+                    if (int.from_bytes(packet[:4], "big") != index or not pending
+                            or (marker != "done" and len(pending) < MEDIA_FRAME_BYTES)
+                            or not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9")):
+                        raise ValueError("人物驱动流返回无效画面")
+                    pcm = bytes(pending[:MEDIA_FRAME_BYTES])
+                    del pending[:len(pcm)]
+                    index += 1
+                    yield pcm, jpeg
+
+            block = first
+            while block is not None:
+                for pos in range(0, len(block), 4 * MEDIA_FRAME_BYTES):
+                    part = block[pos:pos + 4 * MEDIA_FRAME_BYTES]
+                    pending.extend(part)
+                    await ws.send_bytes(part)
+                    async for pair in receive("ready"):
+                        yield pair
+                block = await anext(blocks, None)
+            await ws.send_str("end")
+            async for pair in receive("done"):
+                yield pair
+            if pending:
+                raise ValueError("人物驱动画面提前结束")

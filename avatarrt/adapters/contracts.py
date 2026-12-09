@@ -1,5 +1,6 @@
 """Audio formats and contracts shared by the runtime and its adapters."""
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Protocol
 
 import numpy as np
@@ -47,3 +48,14 @@ class Avatar(Protocol):
     def render(self, pcm: bytes, start_frame: int) -> AsyncIterator[bytes]:
         """Yield one JPEG per 40 ms of phrase PCM, including a final partial frame."""
         ...
+
+
+@asynccontextmanager
+async def closing_stream(iterator):
+    """Close adapters that expose aclose, including async generators."""
+    try:
+        yield iterator
+    finally:
+        close = getattr(iterator, "aclose", None)
+        if close is not None:
+            await close()

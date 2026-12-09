@@ -10,7 +10,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from .adapters import Recognizer, VoiceActivityDetector
 from .adapters.asr.paraformer import Paraformer
 from .adapters.asr.sensevoice import SenseVoice
-from .adapters.avatar.http_avatar import HTTPAvatar
+from .adapters.avatar.http_avatar import HTTPAvatar, StreamingHTTPAvatar
 from .adapters.dialogue.http_dialogue import HTTPDialogue
 from .adapters.tts.http_speech import HTTPSpeech
 from .adapters.vad.sherpa import WINDOW_SIZES, SherpaVAD, validate_vad_model
@@ -27,7 +27,7 @@ DEFAULT_LLM_URL = "http://127.0.0.1:19190/v1/chat/completions"
 
 def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActivityDetector], *,
                llm_url=DEFAULT_LLM_URL, llm_model="default_model", tts_url, tts_model, tts_voice,
-               avatar_url):
+               avatar_url, avatar_input="phrase", tts_format="wav"):
     async def index(request):
         return web.FileResponse(ASSETS / "index.html")
 
@@ -131,8 +131,9 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
         try:
             async with ClientSession(timeout=timeout) as client:
                 app[HTTP_DIALOGUE] = HTTPDialogue(client, llm_url, llm_model)
-                app[HTTP_SPEECH] = HTTPSpeech(client, tts_url, tts_model, tts_voice)
-                app[HTTP_AVATAR] = HTTPAvatar(client, avatar_url)
+                app[HTTP_SPEECH] = HTTPSpeech(client, tts_url, tts_model, tts_voice, tts_format)
+                avatar_class = StreamingHTTPAvatar if avatar_input == "stream" else HTTPAvatar
+                app[HTTP_AVATAR] = avatar_class(client, avatar_url)
                 yield
         finally:
             recognizer.close()
@@ -164,6 +165,10 @@ if __name__ == "__main__":
     parser.add_argument("--tts-url", required=True, help="完整的 HTTP 语音合成接口地址")
     parser.add_argument("--tts-model", required=True, help="语音合成服务使用的模型名或路径")
     parser.add_argument("--tts-voice", required=True, help="语音合成服务使用的音色")
+    parser.add_argument("--avatar-input", choices=("phrase", "stream"), default="phrase",
+                        help="整句人物接口，或支持 /render-stream 的流式人物服务")
+    parser.add_argument("--tts-format", choices=("wav", "pcm"), default="wav",
+                        help="整句 WAV，或带 X-PCM-Rate 响应头的流式单声道 PCM16")
     parser.add_argument("--avatar-url", required=True, help="人物驱动 HTTP 服务的基础地址")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--asr", choices=RECOGNIZERS, default="sensevoice")
@@ -188,5 +193,6 @@ if __name__ == "__main__":
         parser.error(str(exc))
     app = create_app(recognizer, partial(SherpaVAD, args.vad_model, args.vad),
                      llm_url=args.llm_url, llm_model=args.llm_model, tts_url=args.tts_url,
-                     tts_model=args.tts_model, tts_voice=args.tts_voice, avatar_url=args.avatar_url)
+                     tts_model=args.tts_model, tts_voice=args.tts_voice, avatar_url=args.avatar_url,
+                     avatar_input=args.avatar_input, tts_format=args.tts_format)
     web.run_app(app, host="127.0.0.1", port=args.port)

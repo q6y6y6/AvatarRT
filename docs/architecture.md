@@ -36,6 +36,16 @@ docs/               部署与模型接入文档
 - `GET /idle.jpg?frame=N` 返回原片第 N 帧的 JPEG，默认第 0 帧。响应头 `X-Avatar-Frames` 和 `X-Avatar-Fps` 分别给出原片帧数和帧率（25 fps）。只提供单张待机图的服务仍可使用。
 - `POST /render?start_frame=0` 以 `application/octet-stream` 接收单声道 22,050 Hz PCM16LE。以 `application/x-ndjson` 返回 `{"type":"frame","index":0,"jpeg":"..."}`，其中 JPEG 为 Base64，每个句段的索引从零开始。每 40 毫秒音频对应一帧，末尾不足 40 毫秒也返回一帧。成功时以 `{"type":"done","frames":1}` 结束，`frames` 为本次帧数。
 
+### 流式人物驱动
+
+启动时指定 `--avatar-input stream` 可启用内置 Wav2Lip 服务的 `/render-stream?start_frame=N`。每句建立一条 WebSocket 连接。客户端先送一个二进制 PCM16LE 块（22,050 Hz、单声道、最多四个视频帧时长）。服务按顺序返回零至多个二进制画面，每个画面以四字节无符号大端序索引开头，随后是 JPEG。收到文本 `ready` 后发送下一块。句末客户端发送 `end`，服务交付剩余画面并返回 `done`。取消直接关闭连接，丢弃未播放的数据。整句服务继续使用默认的 `--avatar-input phrase`。
+
+输入块可以落在任意完整 PCM 样本处。Wav2Lip 在每句内保持重采样状态，在同一个 16 kHz 时间轴上计算包含前后文的梅尔频谱；足够生成一批画面时立即返回，只在句尾补齐模型所需的前瞻。每个视频帧与原始 PCM 的 882 个样本配对，不足一帧的尾部按实际样本数播放。
+
+### 流式语音合成
+
+`--tts-format wav` 保留整句 WAV 接口。`--tts-format pcm` 在同一合成地址请求 `"stream": true` 和 `"response_format": "pcm"`。服务以 `application/octet-stream` 返回连续的单声道有符号 PCM16LE，并在 `X-PCM-Rate` 响应头中给出原采样率。HTTP 块边界可以落在样本中间。适配器拼齐样本并连续重采样到 22,050 Hz，仅在正常结束时排空转换器。中途断连或奇数字节结尾会使本轮失败。只返回 WAV 的服务不需要修改。
+
 ## 验证
 
 ```sh

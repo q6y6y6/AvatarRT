@@ -15,9 +15,9 @@ import soxr
 import torch
 from aiohttp import web
 
+from .wav2lip_stream import MODEL_RATE, PhraseFeatures
 from ..contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, MAX_JPEG_BYTES, MEDIA_FRAME_BYTES, RATE
 
-MODEL_RATE = 16000
 BATCH_SIZE = 4
 
 
@@ -144,12 +144,12 @@ class Wav2LipRenderer:
         return self.melspectrogram(np.pad(samples, (0, MODEL_RATE // 5))).astype(np.float32)
 
     @torch.inference_mode()
-    def batch(self, mel, start_frame, first, count):
+    def batch(self, mel, start_frame, first, count, mel_start=0):
         positions = range(first, first + count)
         period = max(1, 2 * (self.frame_count - 1))
         cycle = [(start_frame + position) % period for position in positions]
         indices = [min(index, period - index) for index in cycle]
-        columns = [position * 80 // AVATAR_FPS for position in positions]
+        columns = [position * 80 // AVATAR_FPS - mel_start for position in positions]
         windows = np.stack([mel[:, column:column + 16] for column in columns])
         frames = [self.read_frame(index) for index in indices]
         prediction = self.model(torch.from_numpy(windows[:, None]).to(self.device), self.face_tensor(frames, indices))
@@ -221,6 +221,46 @@ def create_app(renderer):
             await response.write((json.dumps({"type": "done", "frames": count}) + "\n").encode())
         return response
 
+    async def render_stream(request):
+        try:
+            start = int(request.query.get("start_frame", "0"))
+            if start < 0:
+                raise ValueError
+        except ValueError:
+            raise web.HTTPBadRequest(text="无效的起始帧")
+        ws = web.WebSocketResponse(max_msg_size=4 * MEDIA_FRAME_BYTES + 1)
+        await ws.prepare(request)
+        features = PhraseFeatures()
+        loop = asyncio.get_running_loop()
+
+        def process(pcm, final):
+            features.push(pcm, final)
+            return [jpeg for batch in features.batches(renderer, start, BATCH_SIZE, final) for jpeg in batch]
+
+        index = 0
+        async for msg in ws:
+            final = msg.type == web.WSMsgType.TEXT and msg.data == "end"
+            if final:
+                pcm = b""
+            elif msg.type == web.WSMsgType.BINARY:
+                pcm = msg.data
+            else:
+                break
+            if ((not final and not pcm) or len(pcm) % 2 or (final and not features.size)
+                    or features.size + len(pcm) > MAX_AVATAR_AUDIO_BYTES):
+                await ws.close(code=1008, message=b"Invalid PCM")
+                return ws
+            async with render_lock:
+                frames = await loop.run_in_executor(executor, process, pcm, final)
+            for frame in frames:
+                await ws.send_bytes(index.to_bytes(4, "big") + frame)
+                index += 1
+            await ws.send_str("done" if final else "ready")
+            if final:
+                break
+        await ws.close()
+        return ws
+
     async def close(_app):
         executor.shutdown(wait=True, cancel_futures=True)
 
@@ -228,6 +268,7 @@ def create_app(renderer):
     app.router.add_get("/health", health)
     app.router.add_get("/idle.jpg", idle)
     app.router.add_post("/render", render)
+    app.router.add_get("/render-stream", render_stream)
     app.on_cleanup.append(close)
     return app
 

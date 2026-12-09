@@ -1,0 +1,11 @@
+sample,system,status,turns_submitted,arith1,arith3,qa_success,q1_fileend_ms,q1_speechend_ms,q1_submit_ms,q2_fileend_ms,q2_speechend_ms,q2_submit_ms,q3_fileend_ms,q3_speechend_ms,q3_submit_ms,q1_mouth_submit_ms,barge_ms,rtc_concealedSamples,rtc_packetsLost,gpuMiB,chat,speech,avatar,app,lt
+A-qa-1,AvatarRT,passed,3,True,True,True,2966,3155,2325,4428,4620,3734,2884,3069,2254,2359,589,,,7817,1850,2119,1299,431,0
+A-qa-2,AvatarRT,passed,3,True,True,True,2662,2851,2040,4474,4666,3747,2940,3126,2292,2019,576,,,7819,1850,2121,1299,431,0
+A-qa-3,AvatarRT,passed,3,True,True,True,2862,3051,2226,4364,4556,3658,3306,3491,2677,2209,581,,,7813,1823,2124,1252,433,0
+A-qa-4,AvatarRT,passed,3,True,True,True,2852,3041,2171,4373,4565,3693,2841,3027,2133,2118,587,,,7821,1823,2125,1252,433,0
+A-qa-5,AvatarRT,passed,3,True,True,True,2855,3044,2220,4337,4529,3677,2816,3002,2170,2208,582,,,7824,1823,2125,1296,433,0
+B-qa-1,LiveTalking,no_barge_in,2,True,False,False,3357,3546,2631,4798,4990,3997,,,,2852,,26138,0,8031,1796,2133,0,0,2471
+B-qa-2,LiveTalking,session_limit,,,,,,,,,,,,,,,,,,,,,,,
+B-qa-3,LiveTalking,no_barge_in,2,True,False,False,3314,3503,2609,4296,4488,3470,,,,2669,,8193,0,8029,1847,2142,0,0,2470
+B-qa-4,LiveTalking,no_barge_in,2,True,False,False,3072,3261,2379,4644,4836,3828,,,,2477,,16269,0,8031,1847,2144,0,0,2508
+B-qa-5,LiveTalking,no_barge_in,2,True,False,False,3072,3261,2361,5080,5272,4214,,,,2384,,8640,0,8031,1847,2145,0,0,2560

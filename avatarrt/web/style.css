@@ -32,7 +32,7 @@ h1 { font-size: 14px; font-weight: 500; color: #b5c0c9; margin: 0 0 0 7px; paddi
   box-shadow: 0 12px 48px #0004;
 }
 .stage::after { content: ""; position: absolute; inset: 0; pointer-events: none; border: 1px solid #ffffff20; border-radius: inherit; background: linear-gradient(to top, #090e163d, transparent 20%); }
-#avatar-frame { width: 100%; height: 100%; display: block; object-fit: cover; object-position: center 40%; }
+#avatar-frame { width: 100%; height: 100%; display: block; object-fit: contain; object-position: center; }
 .tools { position: absolute; z-index: 1; top: 18px; right: 18px; display: grid; gap: 8px; }
 button {
   font: inherit;
@@ -82,7 +82,6 @@ dialog h2 { margin: 0; }
 @media (max-aspect-ratio: 1/1) {
   .room { width: calc(100% - 28px); }
   .stage { aspect-ratio: auto; height: calc(100svh - 136px); min-height: 300px; border-radius: 20px; }
-  #avatar-frame { object-position: 43% center; }
   .tools { top: 12px; right: 12px; display: flex; }
   .tools button { min-height: 42px; padding-inline: 11px; font-size: 13px; gap: 6px; }
 }
@@ -96,6 +95,8 @@ dialog h2 { margin: 0; }
 #import-avatar, #avatars { display: grid; gap: 12px; margin-top: 16px; }
 #import-avatar label { display: grid; gap: 6px; }
 #import-avatar input { max-width: 100%; font: inherit; }
-#avatars article { display: grid; grid-template-columns: 80px 1fr; align-items: center; gap: 10px; padding-block: 10px; border-top: 1px solid #ffffff24; }
+#avatars > * { display: grid; grid-template-columns: 80px 1fr; align-items: center; gap: 10px; padding-block: 10px; border-top: 1px solid #ffffff24; }
 #avatars img { width: 80px; height: 64px; object-fit: cover; border-radius: 8px; }
-#avatars button { grid-column: 2; }
+#avatars article button { grid-column: 2; }
+#avatars > button { text-align: left; border-radius: 10px; padding-inline: 10px; }
+#avatars > button[aria-pressed="true"] { border-color: #a8edcf; background: #244038; }

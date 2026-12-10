@@ -1,3 +1,5 @@
+import { selectPortrait } from "./app.js";
+
 const byId = id => document.getElementById(id);
 const panel = byId("library");
 const notice = byId("library-status");
@@ -16,35 +18,53 @@ function json(method, data) {
 async function refresh() {
   clearTimeout(timer);
   try {
-    const {items, backend, active, next} = await api("/api/avatars");
+    const {items, backend, next} = await api("/api/avatars");
     if (!panel.open) return;
     const rows = [];
     let pending = false;
     for (const item of items) {
-      const row = document.createElement("article");
+      const state = item.backends[backend];
+      const row = document.createElement(state === "ready" ? "button" : "article");
       const image = document.createElement("img");
       image.src = item.preview;
-      image.alt = item.name;
-      const label = document.createElement("div");
-      const state = item.backends[backend];
+      image.alt = "";
+      const label = document.createElement("span");
       const status = {ready:"已就绪", queued:backend === "wav2lip" ? "等待上一个准备任务" : "等待 GPU 空闲，通话中请先挂断", running:"正在准备素材",
                       unprepared:"待准备", failed:item.error};
-      label.textContent = [item.name, backend, item.progress ? `${item.progress.stage} ${item.progress.done}/${item.progress.total}` : status[state], active === item.id && "当前人物",
-                           next === item.id && "下次使用"].filter(Boolean).join(" · ");
+      label.textContent = [item.name, backend, item.progress ? `${item.progress.stage} ${item.progress.done}/${item.progress.total}` : status[state]].filter(Boolean).join(" · ");
       row.append(image, label);
-      if (state === "queued" || state === "running") pending = true;
-      else if (state !== "ready" || next !== item.id) {
-        const button = document.createElement("button");
-        button.textContent = state === "ready" ? "下次通话使用" : state === "failed" ? "重试准备" : "准备";
+      if (state === "queued" || state === "running") {
+        pending = true;
+      } else {
+        const ready = state === "ready";
+        const button = ready ? row : document.createElement("button");
+        if (ready) {
+          button.setAttribute("aria-pressed", String(next === item.id));
+          button.title = item.name;
+        } else {
+          button.textContent = state === "failed" ? "重试准备" : "准备";
+          row.append(button);
+        }
         button.onclick = async () => {
+          if (ready && next === item.id) {
+            panel.close();
+            return;
+          }
           button.disabled = true;
           try {
-            if (state === "ready") await api("/api/avatars/next", json("PUT", {id:item.id}));
-            else await api("/api/avatars/" + item.id + "/prepare", json("POST", {backend}));
+            if (ready) {
+              byId("avatars").inert = true;
+              await api("/api/avatars/next", json("PUT", {id:item.id}));
+              panel.close();
+              selectPortrait(item);
+              return;
+            } else {
+              await api("/api/avatars/" + item.id + "/prepare", json("POST", {backend}));
+            }
             await refresh();
           } catch (error) { notice.textContent = error.message; button.disabled = false; }
+          finally { if (ready) byId("avatars").inert = false; }
         };
-        row.append(button);
       }
       rows.push(row);
     }
@@ -53,12 +73,21 @@ async function refresh() {
   } catch (error) { notice.textContent = error.message; }
 }
 
-byId("open-library").onclick = () => { panel.showModal(); refresh(); };
+byId("open-library").onclick = () => {
+  byId("avatars").replaceChildren();
+  panel.showModal();
+  refresh();
+};
 byId("close-library").onclick = () => panel.close();
 panel.onclose = () => clearTimeout(timer);
-byId("import-avatar").onsubmit = async event => {
+const form = byId("import-avatar");
+const fileInput = form.elements.video;
+form.onsubmit = event => {
   event.preventDefault();
-  const form = event.target;
+  fileInput.click();
+};
+fileInput.onchange = async () => {
+  if (!fileInput.files.length) return;
   const button = form.querySelector("button");
   button.disabled = true;
   notice.textContent = "正在导入并检查视频…";
@@ -68,5 +97,5 @@ byId("import-avatar").onsubmit = async event => {
     notice.textContent = "已导入";
     await refresh();
   } catch (error) { notice.textContent = error.message; }
-  finally { button.disabled = false; }
+  finally { fileInput.value = ""; button.disabled = false; }
 };

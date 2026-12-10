@@ -246,6 +246,13 @@ function closeCall(title) {
   if (!$("chat-panel").open) $("restart").focus();
 }
 
+export function selectPortrait(item) {
+  closeCall("对话已结束");
+  ws.close(1000);
+  $("current-avatar").textContent = item.name;
+  $("restart").focus();
+}
+
 $("hangup").onclick = () => {
   closeCall("对话已结束");
   ws.close(1000);

@@ -50,8 +50,8 @@
     <header><h2 id="library-title">人物</h2><button id="close-library" aria-label="关闭人物库">×</button></header>
     <form id="import-avatar">
       <label>人物名称<input name="name" maxlength="80" required></label>
-      <label>人物视频 · 25 fps MP4<input name="video" type="file" accept="video/mp4" required></label>
-      <button>导入人物</button>
+      <input name="video" type="file" accept="video/mp4" hidden>
+      <button type="submit">导入人物视频</button>
     </form>
     <p id="library-status" role="status"></p><div id="avatars"></div>
   </dialog>

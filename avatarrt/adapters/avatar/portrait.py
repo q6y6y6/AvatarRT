@@ -36,6 +36,27 @@ def cache_video(path, directory, progress=None):
     return count
 
 
+def confirmed_faces(detector, rgb, candidates):
+    if len(candidates) < 2 or max(box[4] for box in candidates) < 0.9:
+        return candidates
+    confirmed = []
+    for box in candidates:
+        x1, y1, x2, y2, score = box
+        size = max(x2 - x1, y2 - y1)
+        if score < 0.9 and 0 < size < 24:
+            # Recheck weak, tiny proposals at a scale that resolves facial features.
+            height, width = rgb.shape[:2]
+            left, right = np.clip([int(x1 - size), int(x2 + size + 1)], 0, width)
+            top, bottom = np.clip([int(y1 - size), int(y2 + size + 1)], 0, height)
+            crop = rgb[top:bottom, left:right]
+            if crop.size:
+                enlarged = cv2.resize(crop, None, fx=4, fy=4)
+                if not len(detector.detect_from_batch(enlarged[None])[0]):
+                    continue
+        confirmed.append(box)
+    return confirmed
+
+
 def detect_faces(detector, count, read_frame, progress=None):
     boxes = []
     for start in range(0, count, 4):
@@ -44,7 +65,8 @@ def detect_faces(detector, count, read_frame, progress=None):
         height, width = rgb.shape[1:3]
         if progress:
             progress("检测人脸", start + 1, count)
-        for candidates in detector.detect_from_batch(rgb):
+        for frame, candidates in zip(rgb, detector.detect_from_batch(rgb), strict=True):
+            candidates = confirmed_faces(detector, frame, candidates)
             if len(candidates) != 1:
                 raise ValueError(f"第 {len(boxes) + 1} 帧需要一张正脸，检测到 {len(candidates)} 张")
             x1, y1, x2, y2 = map(int, candidates[0][:4])

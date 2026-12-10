@@ -15,12 +15,19 @@ AvatarRT 是面向实时数字人对话的推理与交互框架。打开浏览�
 
 指南包含依赖、启动命令和首次通话的验收步骤。安装时按[模型与人物素材清单](docs/models.md)准备权重和一个 25 fps 单人正脸视频。当前部署指南面向单用户浏览器通话。
 
-## 使用与开发
+## 使用
 
 - [管理人物库](docs/avatar-library.md)介绍导入视频、准备素材和选择下一次通话的人物。
 - [选择人物驱动](docs/avatar-backends.md)介绍 Wav2Lip256、MuseTalk 1.5 和 Ditto 的配置。
 - [更换模型或服务](docs/module-swaps.md)列出识别、合成、对话和人物服务的替换参数。
-- [架构与服务接口](docs/architecture.md)说明会话链路、媒体协议和回归测试命令。
+
+## 开发与源码
+
+| 入口 | 用途 |
+| --- | --- |
+| [`avatarrt/`](avatarrt/) | Python 主程序源码，包含会话、模型适配器和浏览器界面。服务从 [`__main__.py`](avatarrt/__main__.py) 启动。 |
+| [人物驱动源码](avatarrt/adapters/avatar/) | 查找 Wav2Lip、MuseTalk 和 Ditto 的服务入口和渲染实现。 |
+| [架构与服务接口](docs/architecture.md) | 了解会话链路、媒体协议和回归测试命令。 |
 
 ## 许可证
 

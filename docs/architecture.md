@@ -28,7 +28,9 @@ docs/deployment/    按平台组织的部署指南
 docs/               功能用法与模型接入文档
 ```
 
-带独立服务的人物和语音合成模型将实现与启动入口放在同一个模型子包。部署命令使用 `python -m avatarrt.adapters.avatar.<模型>.worker` 或对应的 `tts` 入口，既有的 `<模型>_worker` 命令继续兼容。
+人物驱动和语音合成的独立服务在各模型子包中实现。人物服务的入口和渲染实现见[人物驱动源码导读](../avatarrt/adapters/avatar/)。语音合成服务用 `python -m avatarrt.adapters.tts.<模型>.worker` 启动，既有的 `<模型>_worker` 命令继续兼容。
+
+## 会话链路
 
 - ASR 接收完整语段并返回转写，VAD 接收 16 kHz 音频帧并返回说话状态和已完成的语段。启动入口分别装配识别器和 VAD 工厂，每次开启收音时创建独立的 VAD 实例。替换其中一个只需实现对应接口并在启动入口装配。[模型接口](../avatarrt/adapters/contracts.py)
 - 对话适配器逐段返回文本，语音适配器产出 22,050 Hz 单声道 16 位小端 PCM。会话按句请求人物画面，把每帧 JPEG 与相同时间段的 PCM 成对交付。

@@ -2,7 +2,7 @@
 
 ## 环境准备
 
-需要 Apple Silicon、可用的 MPS、Git 和 Python 3.12。在空目录运行 `git clone https://github.com/q6y6y6/AvatarRT.git repo && cd repo`。各服务在独立终端中从 repo 根目录运行。本指南使用 Qwen3、Qwen3-TTS 和 Wav2Lip256。[SenseVoice 模型](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html) · [Silero VAD 权重](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx)
+需要 Apple Silicon、可用的 MPS、Git 和 Python 3.12。在空目录运行 `git clone https://github.com/q6y6y6/AvatarRT.git repo && cd repo`。本轮在 macOS 27.2.1 上验证。安装前用 `sw_vers -productVersion` 检查系统版本，用 `python3.12 -c "import platform; print(platform.machine())"` 检查解释器架构是否为 arm64。较旧系统可能没有适配的 MLX Metal 安装包。各服务在独立终端中从 repo 根目录运行。本指南使用 Qwen3、Qwen3-TTS 和 Wav2Lip256。[SenseVoice 模型](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html) · [Silero VAD 权重](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx)
 
 ```sh
 python3.12 -m venv .venv
@@ -27,7 +27,7 @@ python3.12 -m venv ../avatarrt-llm-venv
 
 ## 本机 Qwen3-TTS
 
-在 Apple Silicon Mac 上，准备 Qwen3-TTS 1.7B CustomVoice 6-bit 的 MLX 权重。在 AvatarRT 仓库旁创建独立的 Python 环境，启动语音合成服务。[MLX 权重](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit) · [MLX Audio](https://github.com/Neywa-Labs/mlx-audio)
+在 Apple Silicon Mac 上，准备 Qwen3-TTS 1.7B CustomVoice 6-bit 的 MLX 权重。在 AvatarRT 仓库旁创建独立的 Python 环境，启动语音合成服务。[MLX 权重](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit) · [MLX Audio](https://github.com/Blaizzy/mlx-audio)
 
 ```sh
 python3.12 -m venv ../avatarrt-tts-venv
@@ -55,7 +55,7 @@ python3.12 -m venv ../avatarrt-avatar-venv
 
 ## 启动 AvatarRT
 
-保持上述三个服务运行。在 AvatarRT 的 Python 环境中启动框架，首次语音合成会加载权重。冷启动时请等第一句播完再判断是否失败，本轮实测首次提问到首音约 32 秒。
+保持上述三个服务运行。在 AvatarRT 的 Python 环境中启动框架，首次语音合成会加载权重。本轮实测冷启动的第一次提问约 32 秒后开始播放。若页面显示「本轮失败」，查看对应模型服务的终端错误。
 
 ```sh
 .venv/bin/python -m avatarrt --port 8768 --avatar-url http://127.0.0.1:19184 \

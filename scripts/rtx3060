@@ -83,7 +83,9 @@ launch() {
   check_owner "$role"
   if [[ $(state "$role") != active ]]; then
     check_gpu
-    if [[ -n "$(ss -H -ltn "sport = :$port")" ]]; then echo "Port $port is busy" >&2; return 1; fi
+    local listeners
+    listeners=$(ss -H -ltn "sport = :$port")
+    if [[ -n "$listeners" ]]; then echo "Port $port is busy" >&2; return 1; fi
     local log="$root/logs/$role.log"
     created+=("$role")
     systemd-run --user --collect --quiet --description="AvatarRT $role $launch_id" --unit="$(unit "$role")" --working-directory="$repo" \
@@ -111,7 +113,10 @@ tts=Qwen3-TTS-12Hz-0.6B-CustomVoice
 # New online installs isolate the two Transformers versions in separate environments.
 # Existing offline installs keep their target directory and interpreter.
 speech_cmd=(/usr/bin/env "PYTHONPATH=$root/tts-packages" "$py")
-if [[ -x "$root/tts-env/bin/python" ]]; then speech_cmd=("$root/tts-env/bin/python"); fi
+if [[ -e "$root/tts-env" || -L "$root/tts-env" ]]; then
+  [[ -f "$root/tts-env/bin/python" && -x "$root/tts-env/bin/python" ]] || { echo "Repair $root/tts-env using docs/rtx3060.md" >&2; exit 1; }
+  speech_cmd=("$root/tts-env/bin/python")
+fi
 [[ -x "$py" ]] || { echo "Create $root/env using docs/rtx3060.md" >&2; exit 1; }
 for file in "models/$llm/config.json" "models/$tts/config.json" \
     models/sensevoice-small-int8/{model.int8.onnx,tokens.txt} models/silero_vad.onnx \

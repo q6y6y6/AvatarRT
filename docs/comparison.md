@@ -4,14 +4,14 @@
 
 | 用户任务 | AvatarRT 证据与限制 | LiveTalking 对照入口 | 优先级与验收条件 |
 | --- | --- | --- | --- |
-| 从空环境安装 | [Mac](local-setup.md) 和 [3060](rtx3060.md) 已有实机部署记录；基线 Linux 依赖作者预装环境 | [README 安装与模型下载](https://github.com/lipku/LiveTalking/blob/c726943/README.md)、Dockerfile | P0：两端仅用公开指南完成首轮通话，记录耗时与人工补救 |
-| 替换人物和模型 | [适配器验证](module-swaps.md)与视频入口已存在；源码、权重、素材须分别获取。IndexTTS、Ditto 未包含在本次基线 | [人物管理 API](https://github.com/lipku/LiveTalking/blob/c726943/docs/avatar_api.md) | P0：按清单准备素材，替换一个正脸视频后可见新人物 |
-| 浏览器对话 | [Web 客户端](../avatarrt/web/app.js)支持麦克风、历史和打断；已有[录音回放结果](rtx3060.md) | [浏览器客户端](https://github.com/lipku/LiveTalking/tree/c726943/web) | P0：两端连续三轮问答、播报中插话、重启后再次成功 |
-| 接入第三方应用 | [WebSocket 入口](../avatarrt/__main__.py)及首方客户端可读，缺独立客户端调用示例 | [公开 API 说明](https://github.com/lipku/LiveTalking/blob/c726943/docs/api.md) | P1：独立示例能发起、打断并结束会话，说明错误和事件顺序 |
+| 从空环境安装 | [Mac](https://github.com/q6y6y6/AvatarRT/blob/4917032/docs/local-setup.md) 和 [3060](https://github.com/q6y6y6/AvatarRT/blob/4917032/docs/rtx3060.md) 已有实机部署记录；基线 Linux 依赖作者预装环境 | [README 安装与模型下载](https://github.com/lipku/LiveTalking/blob/c726943/README.md)、Dockerfile | P0：两端仅用公开指南完成首轮通话，记录耗时与人工补救 |
+| 替换人物和模型 | [适配器验证](https://github.com/q6y6y6/AvatarRT/blob/4917032/docs/module-swaps.md)与视频入口已存在；源码、权重、素材须分别获取。IndexTTS、Ditto 未包含在本次基线 | [人物管理 API](https://github.com/lipku/LiveTalking/blob/c726943/docs/avatar_api.md) | P0：按清单准备素材，替换一个正脸视频后可见新人物 |
+| 浏览器对话 | [Web 客户端](https://github.com/q6y6y6/AvatarRT/blob/4917032/avatarrt/web/app.js)支持麦克风、历史和打断；已有[录音回放结果](https://github.com/q6y6y6/AvatarRT/blob/4917032/docs/rtx3060.md) | [浏览器客户端](https://github.com/lipku/LiveTalking/tree/c726943/web) | P0：两端连续三轮问答、播报中插话、重启后再次成功 |
+| 接入第三方应用 | [WebSocket 入口](https://github.com/q6y6y6/AvatarRT/blob/4917032/avatarrt/__main__.py)及首方客户端可读，缺独立客户端调用示例 | [公开 API 说明](https://github.com/lipku/LiveTalking/blob/c726943/docs/api.md) | P1：独立示例能发起、打断并结束会话，说明错误和事件顺序 |
 | 输出至直播软件 | 基线 WebSocket 传送音画，由浏览器播放；未发现 RTMP 或虚拟摄像头输出 | [WebRTC、RTMP、虚拟摄像头实现](https://github.com/lipku/LiveTalking/tree/c726943/streamout) | P2：选定目标后，由实际接收端连续接收同步音画并验证断开清理 |
-| 同时服务多个用户 | 每条 WebSocket 建立独立 [Session](../avatarrt/session.py)，模型服务共享；已有数据只覆盖单用户 | [会话管理器](https://github.com/lipku/LiveTalking/blob/c726943/server/session_manager.py) | P1：双客户端同时问答、交叉打断与断开，检查音画及历史不串线，报告容量 |
-| 定位启动失败 | [3060 控制脚本](../scripts/rtx3060)有所有者、端口、就绪和回滚检查；Mac 为独立终端服务 | [服务入口](https://github.com/lipku/LiveTalking/blob/c726943/app.py)及 README 故障入口；未实测其恢复语义 | P0：缺模型、不可读素材、端口冲突和子服务失败均可定位，已有进程不被误停 |
-| 比较稳定性与延迟 | [测试](../tests)及[同机实验](performance.md)覆盖首音、有效口型、插话与欠载。候选版固定播放首音 640 ms，对照 353 ms；手动停音 32 ms，对照 213 ms（中位数） | [ASR 测试](https://github.com/lipku/LiveTalking/tree/c726943/tests) 和同机实验中的 WebRTC 对照 | P1：用相同素材和配置复测当前默认版，同时报告 P50、P95、欠载、显存与未完成样本 |
+| 同时服务多个用户 | 每条 WebSocket 建立独立 [Session](https://github.com/q6y6y6/AvatarRT/blob/4917032/avatarrt/session.py)，模型服务共享；已有数据只覆盖单用户 | [会话管理器](https://github.com/lipku/LiveTalking/blob/c726943/server/session_manager.py) | P1：双客户端同时问答、交叉打断与断开，检查音画及历史不串线，报告容量 |
+| 定位启动失败 | [3060 控制脚本](https://github.com/q6y6y6/AvatarRT/blob/4917032/scripts/rtx3060)有所有者、端口、就绪和回滚检查；Mac 为独立终端服务 | [服务入口](https://github.com/lipku/LiveTalking/blob/c726943/app.py)及 README 故障入口；未实测其恢复语义 | P0：缺模型、不可读素材、端口冲突和子服务失败均可定位，已有进程不被误停 |
+| 比较稳定性与延迟 | [测试](https://github.com/q6y6y6/AvatarRT/tree/4917032/tests)及[同机实验](https://github.com/q6y6y6/AvatarRT/blob/4917032/docs/latency-quality-3060.md)覆盖首音、有效口型、插话与欠载。候选版固定播放首音 640 ms，对照 353 ms；手动停音 32 ms，对照 213 ms（中位数） | [ASR 测试](https://github.com/lipku/LiveTalking/tree/c726943/tests) 和同机实验中的 WebRTC 对照 | P1：用相同素材和配置复测当前默认版，同时报告 P50、P95、欠载、显存与未完成样本 |
 
 首次部署验收完成后，优先交付独立客户端示例，再验证会话并发上限。只有明确需要直播推流或摄像头输出时才扩展媒体后端。不同传输路径和候选参数下的历史数据不能证明整体性能领先。
 

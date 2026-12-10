@@ -1,6 +1,13 @@
 # 准备模型与人物素材
 
-从仓库上一级（工作区根目录）准备文件。Linux 启动脚本按下表查找；Mac 命令接受绝对路径。Hugging Face 仓库要下载完整快照，包括配置、分词器和所有权重分片。Mac 可使用部署指南创建的 MLX-LM 环境中的 `hf`；Linux 可使用 `env/bin/hf`。例如运行 `hf download Qwen/Qwen3-1.7B --local-dir models/Qwen3-1.7B`。下表链接同时提供模型卡或上游使用说明，发布人物或模型前请核对各自条款。
+从仓库上一级（工作区根目录）准备文件。Linux 启动脚本按下表查找；Mac 命令接受绝对路径。Hugging Face 仓库要下载完整快照，包括配置、分词器和所有权重分片。Mac 可使用部署指南创建的 MLX-LM 环境中的 `hf`；Linux 可使用 `env/bin/hf`。下表链接同时提供模型卡或上游使用说明，发布人物或模型前请核对各自条款。
+
+Linux 在线安装完成后，在工作区根目录下载两套 Qwen 权重。Mac 的下载命令见[本机部署指南](local-setup.md)。
+
+```sh
+env/bin/hf download Qwen/Qwen3-1.7B --local-dir models/Qwen3-1.7B
+env/bin/hf download Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice --local-dir models/Qwen3-TTS-12Hz-0.6B-CustomVoice
+```
 
 | 用途 | Linux 目标或 Mac 示例路径 | 获取方式 |
 | --- | --- | --- |

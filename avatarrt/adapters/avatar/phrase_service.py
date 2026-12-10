@@ -33,7 +33,7 @@ def create_app(engine):
                             headers={"X-Avatar-Fps": str(AVATAR_FPS), "X-Avatar-Frames": str(len(engine.idle))})
 
     async def health(request):
-        return web.json_response(dict(ready=True, model=engine.name, device="cuda", fps=AVATAR_FPS,
+        return web.json_response(dict(ready=True, backend=engine.name, model=engine.name, device="cuda", fps=AVATAR_FPS,
                                       source_frames=len(engine.idle), avatar=engine.avatar_id, **engine.details))
 
     async def render(request):

@@ -11,8 +11,6 @@ from uuid import uuid4
 from aiohttp import web
 from .wav2lip.features import PhraseFeatures
 from ..contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, MEDIA_FRAME_BYTES
-
-
 from .wav2lip.renderer import BATCH_SIZE, Wav2LipRenderer, render_device
 
 
@@ -23,7 +21,7 @@ def create_app(renderer, first_batch=BATCH_SIZE, *, stream_batch=BATCH_SIZE, pro
     render_lock = asyncio.Lock()
 
     async def health(_request):
-        return web.json_response({"ready": True, "model": "wav2lip", "fps": AVATAR_FPS, "source_frames": renderer.frame_count,
+        return web.json_response({"ready": True, "backend": "wav2lip", "fps": AVATAR_FPS, "source_frames": renderer.frame_count,
                                   "model": f"wav2lip{renderer.face_size}", "face_size": renderer.face_size,
                                   "device": renderer.device, "avatar": renderer.avatar})
 

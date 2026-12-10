@@ -6,7 +6,6 @@ from pathlib import Path
 from threading import Event
 from aiohttp import web
 
-
 from .vits import MODEL, load_model, synthesize
 
 

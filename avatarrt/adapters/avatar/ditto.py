@@ -1,6 +1,8 @@
 """LiveTalking Ditto TensorRT adapter."""
 import hashlib
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import numpy as np
@@ -24,12 +26,21 @@ class Ditto:
         from avatars.ditto.genavatar import generate_avatar
         from avatars.ditto_avatar import DittoReal, load_avatar, load_model
 
-        self.avatar_id = "portrait-" + hashlib.sha256(video.read_bytes()).hexdigest()[:16]
+        with video.open("rb") as source:
+            self.avatar_id = "portrait-" + hashlib.file_digest(source, "sha256").hexdigest()[:16]
         marker = workspace / "data/avatars" / self.avatar_id / "ditto.json"
         if not marker.exists():
-            generate_avatar(str(video), self.avatar_id)
+            parent = marker.parent.parent
+            parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=parent) as stage:
+                prepared = generate_avatar(str(video), self.avatar_id, save_path=stage)
+                Path(prepared).rename(marker.parent)
         self.payload = load_avatar(self.avatar_id)
-        self.model = load_model()
+        try:
+            self.model = load_model()
+        except (RuntimeError, AttributeError) as error:
+            raise RuntimeError(f"Ditto model load failed under {weights}. Check the TensorRT "
+                               f"engine versions and GPU compatibility: {error}") from error
         self.details = {"hubert_device": hubert_device}
 
         class AvatarRTDitto(DittoReal):
@@ -45,6 +56,9 @@ class Ditto:
         self.idle = [encode_jpeg(frame) for frame in self.payload[1]]
         self.options = SimpleNamespace(fps=25, sessionid=0, tts="", transport="", batch_size=10,
                                        l=0, r=0, avatar_id=self.avatar_id)
+
+        # Construct the TensorRT lane before advertising readiness.
+        self.open(0).close()
 
     def open(self, start):
         session = self.real(self.options, self.model, self.payload)

@@ -6,35 +6,13 @@ import cv2
 import numpy as np
 import soxr
 import torch
+from ..portrait import cache_video, composite, detect_faces
 from ..frames import encode_jpeg, source_index
 from .features import MODEL_RATE
 from ...contracts import AVATAR_FPS, MEDIA_FRAME_BYTES, RATE
 
 
 BATCH_SIZE = 4
-
-
-def cache_video(path, directory):
-    video = cv2.VideoCapture(str(path))
-    count = 0
-    try:
-        if abs(video.get(cv2.CAP_PROP_FPS) - AVATAR_FPS) > 0.1:
-            raise ValueError("人物视频需要 25 fps")
-        while True:
-            ok, frame = video.read()
-            if not ok:
-                break
-            height, width = frame.shape[:2]
-            scale = min(1280 / width, 720 / height, 1)
-            if scale < 1:
-                frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-            (directory / f"{count}.jpg").write_bytes(encode_jpeg(frame))
-            count += 1
-    finally:
-        video.release()
-    if not count:
-        raise ValueError(f"无法解码人物视频：{path}")
-    return count
 
 
 def render_device(device, original):
@@ -86,8 +64,8 @@ class Wav2LipRenderer:
         self.melspectrogram = melspectrogram
         self.directory = directory
         self.frame_count = cache_video(video, directory)
-        self.boxes = self.detect_faces(SFDDetector(
-            "cpu", path_to_detector=str(detector_weights)))
+        self.boxes = detect_faces(SFDDetector(
+            "cpu", path_to_detector=str(detector_weights)), self.frame_count, self.read_frame)
 
         self.model = Wav2Lip()
         self.model.load_state_dict(state)
@@ -99,20 +77,6 @@ class Wav2LipRenderer:
         if frame is None:
             raise ValueError(f"无法读取缓存帧 {index}")
         return frame
-
-    def detect_faces(self, detector):
-        boxes = []
-        for start in range(0, self.frame_count, BATCH_SIZE):
-            batch = range(start, min(start + BATCH_SIZE, self.frame_count))
-            rgb = np.stack([self.read_frame(i)[:, :, ::-1] for i in batch])
-            height, width = rgb.shape[1:3]
-            for candidates in detector.detect_from_batch(rgb):
-                if len(candidates) != 1:
-                    raise ValueError(f"第 {len(boxes) + 1} 帧需要一张正脸，检测到 {len(candidates)} 张")
-                x1, y1, x2, y2 = map(int, candidates[0][:4])
-                boxes.append((max(0, x1), max(0, y1), min(width, x2), min(height, y2 + 10)))
-        return [np.rint(np.mean(boxes[max(0, i - 2):i + 3], axis=0)).astype(int)
-                  for i in range(len(boxes))]
 
     def face_tensor(self, frames, indices):
         faces = []
@@ -211,7 +175,7 @@ class Wav2LipRenderer:
         for pos, (frame, index, patch) in enumerate(zip(frames, indices, patches, strict=True)):
             if timing and first + pos < 6:
                 blend = perf_counter_ns()
-                image = self.composite(frame, index, patch)
+                image = composite(frame, self.boxes[index], patch)
                 jpeg = perf_counter_ns()
                 images.append(encode_jpeg(image))
                 self.frame_timings.write(json.dumps(dict(
@@ -219,19 +183,7 @@ class Wav2LipRenderer:
                     blend_begin_ns=blend, jpeg_begin_ns=jpeg, ready_ns=perf_counter_ns(),
                 )) + "\n")
             else:
-                images.append(encode_jpeg(self.composite(frame, index, patch)))
+                images.append(encode_jpeg(composite(frame, self.boxes[index], patch)))
         if timing:
             self.frame_timings.flush()
         return images
-
-    def composite(self, frame, index, patch):
-        x1, y1, x2, y2 = self.boxes[index]
-        area = frame[y1:y2, x1:x2]
-        height, width = area.shape[:2]
-        replacement = cv2.resize(patch, (width, height))
-        y, x = np.ogrid[:height, :width]
-        edge = np.minimum(np.minimum(x, width - 1 - x),
-                          np.minimum(y - height * 0.4, height - 1 - y))
-        blend = np.clip(edge / 8, 0, 1).astype(np.float32)[..., None]
-        area[:] = np.rint(replacement * blend + area * (1 - blend)).astype(np.uint8)
-        return frame

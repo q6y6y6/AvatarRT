@@ -1,6 +1,6 @@
 """MuseTalk 1.5 inference using the LiveTalking model loaders."""
-import hashlib
 import json
+from copy import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,16 +11,7 @@ import torch
 
 from ...contracts import MEDIA_FRAME_BYTES, RATE
 from ..frames import encode_jpeg, source_index
-from ..portrait import cache_video, composite, detect_faces
-
-
-def portrait_key(files):
-    digest = hashlib.sha256(b"musetalk-v15-sfd-pad10-smooth5-256-v1")
-    for path in files:
-        with path.open("rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                digest.update(chunk)
-    return digest.hexdigest()
+from ..portrait import cache_video, composite, detect_faces, fingerprint, discard_cached_portrait
 
 
 def whisper_windows(features, start, count):
@@ -37,7 +28,6 @@ class MuseTalk:
         from avatars.musetalk.models.unet import PositionalEncoding, UNet
         from avatars.musetalk.models.vae import VAE
         from avatars.musetalk.whisper.audio2feature import Audio2Feature
-        from avatars.wav2lip.face_detection.detection.sfd.sfd_detector import SFDDetector
 
         if not torch.cuda.is_available():
             raise RuntimeError("MuseTalk requires a CUDA device")
@@ -45,30 +35,11 @@ class MuseTalk:
         weights = vae_dir / "diffusion_pytorch_model.safetensors"
         if not weights.exists():
             weights = weights.with_suffix(".bin")
-        self.avatar_id = portrait_key([video, detector, vae_dir / "config.json", weights])
+        self.version = fingerprint("musetalk-v15-sfd-pad10-smooth5-256-v1", [detector, vae_dir / "config.json", weights])
+        self.detector = detector
+        self.cache = cache
         self.vae = VAE(model_path=str(vae_dir), use_float16=True)
-        cache.mkdir(parents=True, exist_ok=True)
-        directory = cache / self.avatar_id
-        if not directory.exists():
-            with TemporaryDirectory(dir=cache) as stage:
-                prepared = Path(stage) / "portrait"
-                prepared.mkdir()
-                count = cache_video(video, prepared)
-
-                def read(index):
-                    return cv2.imread(str(prepared / f"{index}.jpg"))
-
-                boxes = detect_faces(SFDDetector("cpu", path_to_detector=str(detector)), count, read)
-                latents = []
-                for i, (x1, y1, x2, y2) in enumerate(boxes):
-                    crop = cv2.resize(read(i)[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)
-                    latents.append(self.vae.get_latents_for_unet(crop).detach().cpu())
-                torch.save(torch.cat(latents), prepared / "latents.pt")
-                (prepared / "boxes.json").write_text(json.dumps(np.asarray(boxes).tolist()))
-                prepared.rename(directory)
-        self.boxes = json.loads((directory / "boxes.json").read_text())
-        self.idle = [(directory / f"{i}.jpg").read_bytes() for i in range(len(self.boxes))]
-        self.latents = torch.load(directory / "latents.pt", map_location="cpu", weights_only=True)
+        self.apply_portrait(self.prepare_portrait(video))
         model_dir = models / "musetalkV15"
         self.unet = UNet(str(model_dir / "musetalk.json"), str(model_dir / "unet.pth"),
                          use_float16=True, device="cuda").model.eval()
@@ -76,8 +47,46 @@ class MuseTalk:
         self.timestep = torch.tensor([0], device="cuda")
         self.whisper = Audio2Feature(model_path=str(models / "whisper"))
 
+    def prepare_portrait(self, video, *, rebuild=False, progress=None):
+        from avatars.wav2lip.face_detection.detection.sfd.sfd_detector import SFDDetector
+
+        avatar_id = fingerprint(self.version, [video])
+        self.cache.mkdir(parents=True, exist_ok=True)
+        directory = self.cache / avatar_id
+        if rebuild:
+            discard_cached_portrait(directory)
+        if not directory.exists():
+            with TemporaryDirectory(dir=self.cache) as stage:
+                prepared = Path(stage) / "portrait"
+                prepared.mkdir()
+                count = cache_video(video, prepared, progress)
+
+                def read(index):
+                    return cv2.imread(str(prepared / f"{index}.jpg"))
+
+                boxes = detect_faces(SFDDetector("cpu", path_to_detector=str(self.detector)), count, read, progress)
+                latents = []
+                for i, (x1, y1, x2, y2) in enumerate(boxes):
+                    crop = cv2.resize(read(i)[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)
+                    if progress:
+                        progress("编码人物", i + 1, count)
+                    latents.append(self.vae.get_latents_for_unet(crop).detach().cpu())
+                torch.save(torch.cat(latents), prepared / "latents.pt")
+                (prepared / "boxes.json").write_text(json.dumps(np.asarray(boxes).tolist()))
+                prepared.rename(directory)
+        boxes = json.loads((directory / "boxes.json").read_text())
+        idle = [(directory / f"{i}.jpg").read_bytes() for i in range(len(boxes))]
+        latents = torch.load(directory / "latents.pt", map_location="cpu", weights_only=True)
+        if not idle or len(latents) != len(boxes) or not all(frame.startswith(b"\xff\xd8") and
+                                                              frame.endswith(b"\xff\xd9") for frame in idle):
+            raise ValueError("人物缓存不完整，请重试准备")
+        return avatar_id, boxes, idle, latents
+
+    def apply_portrait(self, portrait):
+        self.avatar_id, self.boxes, self.idle, self.latents = portrait
+
     def open(self, start):
-        return Phrase(self, start)
+        return Phrase(copy(self), start)
 
     @torch.inference_mode()
     def batch(self, pcm, start, count):

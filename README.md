@@ -17,6 +17,7 @@ AvatarRT 是一个面向实时数字人对话的模块化推理与交互框架�
 
 ## 文档
 
+- [网页人物库](docs/avatar-management-design.md)支持从视频准备人物，并为下次通话选人。
 - [人物后端](docs/avatar-backends.md)介绍 Wav2Lip、Ditto 和 MuseTalk 的选择、部署及实测。
 - [架构与模型接入](docs/architecture.md)涵盖模块边界、人物驱动接口和回归测试。
 - [模块替换验证](docs/module-swaps.md)列出五类模块的启动参数、实测结果和验证范围。

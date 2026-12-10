@@ -1,4 +1,7 @@
 """Prepare source frames and composite a model patch into its face box."""
+import hashlib
+import shutil
+
 import cv2
 import numpy as np
 
@@ -6,7 +9,7 @@ from ..contracts import AVATAR_FPS
 from .frames import encode_jpeg
 
 
-def cache_video(path, directory):
+def cache_video(path, directory, progress=None):
     video = cv2.VideoCapture(str(path))
     count = 0
     try:
@@ -22,6 +25,8 @@ def cache_video(path, directory):
                 frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             (directory / f"{count}.jpg").write_bytes(encode_jpeg(frame))
             count += 1
+            if progress:
+                progress("解码视频", count, int(video.get(cv2.CAP_PROP_FRAME_COUNT)))
     finally:
         video.release()
     if not count:
@@ -29,12 +34,14 @@ def cache_video(path, directory):
     return count
 
 
-def detect_faces(detector, count, read_frame):
+def detect_faces(detector, count, read_frame, progress=None):
     boxes = []
     for start in range(0, count, 4):
         batch = range(start, min(start + 4, count))
         rgb = np.stack([read_frame(i)[:, :, ::-1] for i in batch])
         height, width = rgb.shape[1:3]
+        if progress:
+            progress("检测人脸", start + 1, count)
         for candidates in detector.detect_from_batch(rgb):
             if len(candidates) != 1:
                 raise ValueError(f"第 {len(boxes) + 1} 帧需要一张正脸，检测到 {len(candidates)} 张")
@@ -55,3 +62,17 @@ def composite(frame, box, patch):
     blend = np.clip(edge / 8, 0, 1).astype(np.float32)[..., None]
     area[:] = np.rint(replacement * blend + area * (1 - blend)).astype(np.uint8)
     return frame
+
+
+def fingerprint(version, files):
+    digest = hashlib.sha256(version.encode())
+    for path in files:
+        with path.open("rb") as handle:
+            digest.update(hashlib.file_digest(handle, "sha256").digest())
+    return digest.hexdigest()
+
+
+def discard_cached_portrait(directory):
+    """Drop only the selected adapter's generated files on an explicit retry."""
+    if directory.exists():
+        shutil.rmtree(directory)

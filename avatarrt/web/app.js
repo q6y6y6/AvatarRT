@@ -3,7 +3,7 @@ import { IdleLoop } from "./idle-loop.js";
 import { setupMicrophone } from "./microphone.js";
 
 const $ = id => document.getElementById(id);
-const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws");
+const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws?portrait=1");
 const schedule = new PlaybackSchedule(Number(new URLSearchParams(location.search).get("buffer_ms")));
 const canvas = $("avatar-frame");
 const picture = canvas.getContext("2d");
@@ -211,16 +211,18 @@ function animate() {
   }
   requestAnimationFrame(animate);
 }
-animate();
 
 const microphone = setupMicrophone(ws, getAudio, message => {
   if (message.state === "transcript") void submitTranscript(message);
 });
-ws.onopen = () => {
+function ready(portrait) {
+  animate();
+  $("open-library").hidden = !portrait;
+  $("current-avatar").textContent = portrait?.name || "";
   $("mic-toggle").disabled = $("hangup").disabled = false;
   document.querySelector(".stage").toggleAttribute("data-connected", true);
-  reset("就绪");
-};
+  reset(portrait?.error || "就绪");
+}
 
 function closeCall(title) {
   if (callClosed) return;
@@ -251,6 +253,7 @@ $("close-chat").onclick = () => $("chat-panel").close();
 ws.onmessage = event => {
   if (callClosed) return;
   const msg = JSON.parse(event.data);
+  if (msg.type === "portrait") { ready(msg.portrait); return; }
   if (msg.type === "voice" && msg.state === "speaking" && active && msg.stopped_turn === active) {
     reset("已被插话打断");
   }

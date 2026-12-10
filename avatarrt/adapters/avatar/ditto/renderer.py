@@ -1,151 +1,203 @@
-"""LiveTalking Ditto TensorRT adapter."""
+"""Ditto portrait preparation and incremental TensorRT rendering."""
+from copy import copy
 import json
-import os
-import sys
+import pickle
 from pathlib import Path
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import soxr
+import torch
 
-from ...contracts import MEDIA_FRAME_BYTES, RATE
+from ...contracts import AVATAR_FPS, MEDIA_FRAME_BYTES, RATE
 from ..frames import encode_jpeg, source_index
 from ..portrait import fingerprint, prepare_cache
+from ._vendor.core.atomic_components.audio2motion import Audio2Motion
+from ._vendor.core.atomic_components.avatar_registrar import AvatarRegistrar, smooth_x_s_info_lst
+from ._vendor.core.atomic_components.cfg import parse_cfg
+from ._vendor.core.atomic_components.condition_handler import ConditionHandler
+from ._vendor.core.atomic_components.motion_stitch import MotionStitch
+from ._vendor.core.atomic_components.putback import PutBackNumpy
+from ._vendor.core.aux_models.hubert_stream import HubertStreaming
+from ._vendor.trt_decode_batch import TRTDecodeBatch
+from ._vendor.trt_warp_hybrid import TRTWarpHybrid
+
+BATCH_SIZE = 10
+FEATURE_SIZE = 1024
+HUBERT_WINDOW = 6480
 
 
 class Ditto:
     name = "ditto"
 
     def __init__(self, workspace, video, hubert_device):
-        os.chdir(workspace)
+        if not torch.cuda.is_available():
+            raise RuntimeError("Ditto requires a CUDA device")
         weights = workspace / "ditto-weights"
-        cfg = weights / "ditto_cfg/v0.4_hubert_cfg_pytorch.pkl"
-        if cfg.resolve(strict=True) != cfg or cfg.stat().st_nlink != 1:
-            raise ValueError("Ditto rewrites its configuration. Supply a private copy.")
-        os.environ.update(DITTO_HOME=str(workspace / "ditto-src"),
-                          DITTO_CFG=str(cfg), DITTO_WEIGHTS=str(weights / "ditto_pytorch"))
-        from avatars.ditto_avatar import DittoReal, load_model
-
-        sys.path.insert(0, str(workspace / "ditto-src"))
-        from core.atomic_components.cfg import parse_cfg
-        params = parse_cfg(str(cfg), str(weights / "ditto_pytorch"))
-        registrar, defaults = params[0], params[-1]
-        self.detector_config = registrar["insightface_det_cfg"]
-        paths = [Path(value) for settings in registrar.values() for key, value in settings.items()
-                 if key.endswith("_path") and value]
-        crop = {key: defaults[key] for key in ("max_size", "crop_scale", "crop_vx_ratio", "crop_vy_ratio",
-                                                "crop_flag_do_rot", "smo_k_s")}
-        self.workspace = workspace
-        self.version = fingerprint("ditto-v04-face-check-v2" + json.dumps(crop, sort_keys=True), sorted(paths))
-        try:
-            self.model = load_model()
-        except (RuntimeError, AttributeError) as error:
-            raise RuntimeError(f"Ditto model load failed under {weights}. Check the TensorRT "
-                               f"engine versions and GPU compatibility: {error}") from error
+        config = weights / "ditto_cfg/v0.4_hubert_cfg_pytorch.pkl"
+        models = weights / "ditto_pytorch"
+        registrar, condition, motion, stitch, _, _, _, self.defaults = parse_cfg(str(config), str(models))
+        # Keep the lightweight landmark models on CPU. Appearance and motion
+        # extraction remain on CUDA, as in the reference deployment.
+        for key, params in registrar.items():
+            params["device"] = "cuda" if key in ("appearance_extractor_cfg", "motion_extractor_cfg") else "cpu"
+        motion["device"] = "cuda"
+        stitch["device"] = "cuda"
+        engine = weights / "lmdm_v0.4_hubert_fp16_trt10.engine"
+        if engine.is_file():
+            motion["model_path"] = str(engine)
+        self.registrar_config = registrar
+        self.condition = ConditionHandler(**condition)
+        self.motion = Audio2Motion(motion)
+        self.stitch = MotionStitch(stitch)
+        self.hubert = HubertStreaming(
+            str(models / "aux_models/hubert_streaming_fix_kv.onnx"), device=hubert_device,
+        )
+        self.warp = TRTWarpHybrid(weights / "warp_hybrid_engines")
+        self.decoder = TRTDecodeBatch(weights / "warp_b10_engines/decoder_b10_fp16.engine")
+        if self.warp.feature_edge != 64 or self.decoder.batch != BATCH_SIZE:
+            raise ValueError("Ditto needs 512-pixel warp engines and a 10-frame decoder")
+        self.putback = PutBackNumpy()
         self.details = {"hubert_device": hubert_device}
-
-        class AvatarRTDitto(DittoReal):
-            def _make_feat_fn(self):
-                from avatars.audio_features.pcm import make_ditto_feat_fn
-                path = weights / "ditto_pytorch/aux_models/hubert_streaming_fix_kv.onnx"
-                return make_ditto_feat_fn(str(path), device=hubert_device)
-
-            def _next_frame_index(self):
-                return source_index(self._gen_frame_idx, self.n_frames)
-
-        self.real = AvatarRTDitto
-
-        self.options = SimpleNamespace(fps=25, sessionid=0, tts="", transport="", batch_size=10,
-                                       l=0, r=0, avatar_id="")
+        crop_keys = ("max_size", "crop_scale", "crop_vx_ratio", "crop_vy_ratio", "crop_flag_do_rot", "smo_k_s")
+        config_paths = sorted({Path(path) for settings in registrar.values() for key, path in settings.items()
+                               if key.endswith("_path") and path})
+        self.crop = {key: self.defaults[key] for key in crop_keys}
+        self.version = fingerprint("ditto-v04-registration-v3" + json.dumps(self.crop, sort_keys=True), config_paths)
+        self.cache = workspace / "data/avatars"
         self.apply_portrait(self.prepare_portrait(video))
-
-        # Construct the TensorRT lane before advertising readiness.
-        self.open(0).close()
+        # Check that audio features, keypoints and the TensorRT engines
+        # interoperate before the service advertises readiness.
+        phrase = self.open(0)
+        list(phrase.push(bytes(2), True))
 
     def prepare_portrait(self, video, *, rebuild=False, progress=None):
-        from avatars.ditto.genavatar import generate_avatar
-        from avatars.ditto_avatar import load_avatar
-
         avatar_id = "portrait-" + fingerprint(self.version, [video])[:24]
-        directory = self.workspace / "data/avatars" / avatar_id
-        with prepare_cache(directory, rebuild) as stage:
-            if stage is not None:
-                from core.aux_models.insightface_det import InsightFaceDet
-                detect = InsightFaceDet(**self.detector_config)
-                cap = cv2.VideoCapture(str(video))
+        directory = self.cache / avatar_id
+        with prepare_cache(directory, rebuild) as staging:
+            if staging is not None:
+                registrar = AvatarRegistrar(**self.registrar_config)
+                capture = cv2.VideoCapture(str(video))
                 try:
+                    if abs(capture.get(cv2.CAP_PROP_FPS) - AVATAR_FPS) > 0.1:
+                        raise ValueError("人物视频需要 25 fps")
                     count = 0
                     while True:
-                        ok, frame = cap.read()
+                        ok, frame = capture.read()
                         if not ok:
                             break
                         count += 1
-                        if progress:
-                            progress("检测人脸", count, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
-                        boxes, _ = detect(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                        boxes, _ = registrar.source2info.insightface_det(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
                         if len(boxes) != 1:
                             raise ValueError(f"第 {count} 帧需要一张正脸，检测到 {len(boxes)} 张")
+                        if progress:
+                            progress("检测人脸", count, int(capture.get(cv2.CAP_PROP_FRAME_COUNT)))
                     if not count:
-                        raise ValueError("无法读取人物视频")
+                        raise ValueError(f"无法解码人物视频：{video}")
                 finally:
-                    cap.release()
-                prepared = generate_avatar(str(video), avatar_id, save_path=str(stage),
-                                           progress_callback=(lambda n: progress("生成人物素材", n, 100)) if progress else None)
-                Path(prepared).rename(directory)
-        payload = load_avatar(avatar_id)
-        if not len(payload[1]):
+                    capture.release()
+
+                opts = dict(self.crop)
+                smoothing = opts.pop("smo_k_s")
+                max_dim = opts.pop("max_size")
+                info = registrar.register(str(video), max_dim=max_dim, n_frames=75, **opts)
+                if len(info["x_s_info_lst"]) > 1 and smoothing > 1:
+                    info["x_s_info_lst"] = smooth_x_s_info_lst(info["x_s_info_lst"], smo_k=smoothing)
+                info["f_s_lst"] = [np.asarray(arr, dtype=np.float16).reshape(32, 16, 64, 64)
+                                   for arr in info["f_s_lst"]]
+                prepared = staging / "portrait"
+                prepared.mkdir()
+                with (prepared / "portrait.pkl").open("wb") as output:
+                    pickle.dump(info, output, protocol=pickle.HIGHEST_PROTOCOL)
+                prepared.rename(directory)
+        with (directory / "portrait.pkl").open("rb") as saved:
+            info = pickle.load(saved)
+        idle = [encode_jpeg(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)) for rgb in info["img_rgb_lst"]]
+        if not idle:
             raise ValueError("人物缓存没有待机帧")
-        return avatar_id, payload, [encode_jpeg(frame) for frame in payload[1]]
+        return avatar_id, info, idle
 
     def apply_portrait(self, portrait):
-        self.avatar_id, self.payload, self.idle = portrait
-        self.options.avatar_id = self.avatar_id
+        self.avatar_id, self.portrait, self.idle = portrait
 
     def open(self, start):
-        session = self.real(self.options, self.model, self.payload)
-        if session.infer_pipeline is None:
-            raise RuntimeError("Ditto requires the batched TensorRT decoder")
-        session._gen_frame_idx = start
-        return Phrase(session)
+        return Phrase(self, start)
 
 
 class Phrase:
-    def __init__(self, session):
-        self.session = session
+    def __init__(self, engine, start):
+        self.engine = engine
+        self.portrait = engine.portrait
+        self.start = start
         self.resampler = soxr.ResampleStream(RATE, 16000, 1, dtype="float32")
-        self.audio = np.zeros(1920, dtype=np.float32)  # three 40 ms left-context rows
-        self.size = self.emitted = 0
+        self.audio = np.zeros(1920, dtype=np.float32)
+        self.size = self.emitted = self.position = 0
+        self.motion = copy(engine.motion)
+        self.stitch = copy(engine.stitch)
+        self.condition = copy(engine.condition)
+        options = engine.defaults
+        self.condition.setup(self.portrait, options["emo"], eye_f0_mode=options["eye_f0_mode"], ch_info=self.portrait)
+        self.motion.setup(
+            self.condition.x_s_info_0, overlap_v2=70, sampling_timesteps=5, online_mode=True,
+            **{key: options[key] for key in ("fix_kp_cond", "fix_kp_cond_dim", "v_min_max_for_clip", "smo_k_d")},
+        )
+        self.stitch.setup(
+            is_image_flag=self.portrait["is_image_flag"], x_s_info=self.portrait["x_s_info_lst"][0],
+            **{key: options[key] for key in ("use_d_keys", "relative_d", "drive_eye", "delta_eye_arr",
+                                            "delta_eye_open_n", "fade_out_keys", "fade_type",
+                                            "flag_stitching", "overall_ctrl_info")},
+        )
+        self.features = np.zeros((self.motion.seq_frames, FEATURE_SIZE), dtype=np.float32)
+        self.motion_sequence = None
+        self.next_motion = 0
+        engine.warp.prime_f_s(self.portrait["f_s_lst"], key=(engine.avatar_id, id(self.portrait)))
 
-    def close(self):
-        if self.session.infer_pipeline is not None:
-            self.session.infer_pipeline.stop()
-            self.session.infer_pipeline = None
-        self.session.asr.parent = None
+    def advance_motion(self, features):
+        condition = self.condition(features, self.position)[None]
+        self.motion_sequence = self.motion(condition, self.motion_sequence)
+        self.position += BATCH_SIZE
+
+    def render(self, features, keep):
+        if self.motion_sequence is None:
+            self.advance_motion(self.features)
+            self.stitch.d0 = self.motion.cvt_fmt(self.motion_sequence[:, :1])[0]
+            self.next_motion = self.motion_sequence.shape[1] - self.motion.fuse_length
+        self.features = np.concatenate((self.features[BATCH_SIZE:], features))
+        self.advance_motion(self.features)
+        end = self.next_motion + BATCH_SIZE
+        motion = self.motion.cvt_fmt(self.motion_sequence[:, self.next_motion:end])
+        self.next_motion = end
+        if self.motion_sequence.shape[1] > 2 * self.motion.seq_frames:
+            self.motion_sequence = self.motion_sequence[:, BATCH_SIZE:]
+            self.next_motion -= BATCH_SIZE
+        count = len(self.portrait["x_s_info_lst"])
+        indices = [source_index(self.start + self.emitted + i, count) for i in range(keep)]
+        chains = [(index, *self.stitch(self.portrait["x_s_info_lst"][index], pose))
+                  for index, pose in zip(indices, motion[:keep], strict=True)]
+        warped = torch.stack(self.engine.warp.run_batch_dev(chains)).reshape(-1, 256, 64, 64)
+        patches = self.engine.decoder(warped).permute(0, 2, 3, 1).clamp(0, 1).mul(255).round().byte().cpu().numpy()
+        for index, patch in zip(indices, patches, strict=True):
+            frame = self.engine.putback(self.portrait["img_rgb_lst"][index], patch, self.portrait["M_c2o_lst"][index])
+            yield encode_jpeg(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
 
     def push(self, pcm, final):
         self.size += len(pcm)
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
         self.audio = np.concatenate((self.audio, self.resampler.resample_chunk(samples, last=final)))
         total = (self.size + MEDIA_FRAME_BYTES - 1) // MEDIA_FRAME_BYTES
-        # Two adjacent HuBERT windows produce the ten rows expected by the TRT batch.
-        required = 6480 + 3200
+        required = HUBERT_WINDOW + 3200
         while self.emitted < total and (len(self.audio) >= required or final):
             window = self.audio[:required]
             if len(window) < required:
                 window = np.pad(window, (0, required - len(window)))
-            features = np.concatenate([self.session.asr.feat_fn(window[i:i+6480]) for i in (0, 3200)])
-            content = window[1920:8320].reshape(10, 640)
-            loudness = np.sqrt(np.mean(content ** 2, axis=1)).tolist()
-            pipe = self.session.infer_pipeline
-            token = pipe.submit(self.emitted, 10, (features, [None] * 10, loudness))
-            faces = pipe.result(token)
-            if len(faces) != 10 or len(self.session._batch_looks) != 10:
-                raise ValueError("Ditto returned an incomplete batch")
-            keep = min(10, total - self.emitted)
-            for i, (face, source) in enumerate(zip(faces, self.session._batch_looks)):
-                frame = self.session.paste_back_frame(face, source)
-                if i < keep:
-                    self.emitted += 1
-                    yield encode_jpeg(frame)
+            rows = [self.engine.hubert(window[i:i + HUBERT_WINDOW])[-14:-4].reshape(5, 2, FEATURE_SIZE).mean(1)
+                    for i in (0, 3200)]
+            keep = min(BATCH_SIZE, total - self.emitted)
+            yield from self.render(np.concatenate(rows), keep)
+            self.emitted += keep
             self.audio = self.audio[6400:]
+
+    def close(self):
+        # The phrase owns its audio and motion state. Engines retain only their
+        # reusable buffers and the current portrait's staged features.
+        pass

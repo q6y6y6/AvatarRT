@@ -12,10 +12,10 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from avatarrt.adapters.avatar.http_avatar import StreamingHTTPAvatar
 from avatarrt.adapters.avatar.phrase import render_phrase
-from avatarrt.adapters.avatar.wav2lip_stream import PhraseFeatures
+from avatarrt.adapters.avatar.wav2lip.features import PhraseFeatures
 from avatarrt.adapters.contracts import MEDIA_FRAME_BYTES, RATE
 from avatarrt.adapters.tts.http_speech import HTTPSpeech
-from avatarrt.adapters.tts.qwen_worker import QwenSpeech, create_app as speech_app
+from avatarrt.adapters.tts.qwen.worker import QwenSpeech, create_app as speech_app
 from avatarrt.session import Session
 
 
@@ -176,7 +176,7 @@ class StreamingTests(IsolatedAsyncioTestCase):
 
     @skipUnless(find_spec("torch") and find_spec("cv2"), "requires the renderer environment")
     async def test_worker_and_client_agree_on_maximum_block_and_partial_tail(self):
-        from avatarrt.adapters.avatar.wav2lip_worker import create_app
+        from avatarrt.adapters.avatar.wav2lip.worker import create_app
         renderer = Mock(melspectrogram=lambda x: np.zeros((80, len(x)//200+1), np.float32),
                         batch=lambda mel,start,first,count,mel_start: [b"\xff\xd8X\xff\xd9"]*count)
         client = await self.open(create_app(renderer))

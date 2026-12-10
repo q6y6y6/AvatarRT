@@ -5,7 +5,6 @@ from pathlib import Path
 from aiohttp import web
 from ..library import Library
 
-from .renderer import Ditto
 from ..phrase_service import create_app
 
 
@@ -17,6 +16,8 @@ def main():
     parser.add_argument("--hubert-device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--library-dir", type=Path, help="人物库目录，默认位于人物原片旁的 avatar-library")
     args = parser.parse_args()
+    from .renderer import Ditto
+
     video = args.video.resolve()
     library_dir = (args.library_dir or video.parent / "avatar-library").resolve()
     engine = Ditto(args.workspace.resolve(), video, args.hubert_device)

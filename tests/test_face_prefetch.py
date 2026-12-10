@@ -3,7 +3,7 @@ from unittest import TestCase, skipUnless
 
 import numpy as np
 
-from avatarrt.adapters.avatar.wav2lip_stream import PhraseFeatures
+from avatarrt.adapters.avatar.wav2lip.features import PhraseFeatures
 from avatarrt.adapters.contracts import MEDIA_FRAME_BYTES
 
 
@@ -32,7 +32,7 @@ class PrefetchTests(TestCase):
     def test_real_frame_order_and_decoder_skip_connections(self):
         import torch
         from torch import nn
-        from avatarrt.adapters.avatar.wav2lip_worker import Wav2LipRenderer
+        from avatarrt.adapters.avatar.wav2lip.worker import Wav2LipRenderer
 
         model = nn.Module()
         model.face_encoder_blocks = nn.ModuleList([nn.Conv2d(2, 3, 1), nn.Conv2d(3, 4, 1)])

@@ -1,4 +1,4 @@
-"""MuseTalk 1.5 inference using the LiveTalking model loaders."""
+"""MuseTalk 1.5 inference and portrait preparation."""
 import json
 from copy import copy
 
@@ -10,6 +10,8 @@ import torch
 from ...contracts import MEDIA_FRAME_BYTES, RATE
 from ..frames import encode_jpeg, source_index
 from ..portrait import cache_video, composite, detect_faces, fingerprint, prepare_cache
+from ..sfd import SFDDetector
+from .models import PositionalEncoding, VAE, WhisperFeatures, load_unet
 
 
 def whisper_windows(features, start, count):
@@ -23,10 +25,6 @@ class MuseTalk:
     details = {"version": "1.5"}
 
     def __init__(self, models, video, detector, cache):
-        from avatars.musetalk.models.unet import PositionalEncoding, UNet
-        from avatars.musetalk.models.vae import VAE
-        from avatars.musetalk.whisper.audio2feature import Audio2Feature
-
         if not torch.cuda.is_available():
             raise RuntimeError("MuseTalk requires a CUDA device")
         vae_dir = models / "sd-vae"
@@ -36,18 +34,14 @@ class MuseTalk:
         self.version = fingerprint("musetalk-v15-sfd-pad10-smooth5-256-v1", [detector, vae_dir / "config.json", weights])
         self.detector = detector
         self.cache = cache
-        self.vae = VAE(model_path=str(vae_dir), use_float16=True)
+        self.vae = VAE(vae_dir)
         self.apply_portrait(self.prepare_portrait(video))
-        model_dir = models / "musetalkV15"
-        self.unet = UNet(str(model_dir / "musetalk.json"), str(model_dir / "unet.pth"),
-                         use_float16=True, device="cuda").model.eval()
+        self.unet = load_unet(models / "musetalkV15")
         self.position = PositionalEncoding().half().cuda()
         self.timestep = torch.tensor([0], device="cuda")
-        self.whisper = Audio2Feature(model_path=str(models / "whisper"))
+        self.whisper = WhisperFeatures(models / "whisper")
 
     def prepare_portrait(self, video, *, rebuild=False, progress=None):
-        from avatars.wav2lip.face_detection.detection.sfd.sfd_detector import SFDDetector
-
         avatar_id = fingerprint(self.version, [video])
         self.cache.mkdir(parents=True, exist_ok=True)
         directory = self.cache / avatar_id
@@ -60,7 +54,7 @@ class MuseTalk:
                 def read(index):
                     return cv2.imread(str(prepared / f"{index}.jpg"))
 
-                boxes = detect_faces(SFDDetector("cpu", path_to_detector=str(self.detector)), count, read, progress)
+                boxes = detect_faces(SFDDetector(self.detector), count, read, progress)
                 latents = []
                 for i, (x1, y1, x2, y2) in enumerate(boxes):
                     crop = cv2.resize(read(i)[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)

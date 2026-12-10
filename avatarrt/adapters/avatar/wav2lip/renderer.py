@@ -1,5 +1,4 @@
 import json
-import sys
 from contextlib import ExitStack
 from time import perf_counter_ns
 import cv2
@@ -8,7 +7,9 @@ import soxr
 import torch
 from ..portrait import cache_video, composite, detect_faces, fingerprint, prepare_cache
 from ..frames import encode_jpeg, source_index
+from ..sfd import SFDDetector
 from .features import MODEL_RATE
+from .spectrum import melspectrogram
 from ...contracts import AVATAR_FPS, MEDIA_FRAME_BYTES, RATE
 
 
@@ -28,59 +29,47 @@ def render_device(device, original):
 
 
 class Wav2LipRenderer:
-    def __init__(self, video, weights, engine_root, detector_weights, directory, original_root=None,
+    melspectrogram = staticmethod(melspectrogram)
+
+    def __init__(self, video, weights, detector_weights, directory, variant=256,
                  device="default", prefetch_face=False, frame_timings=None):
-        if prefetch_face and original_root is not None:
+        if prefetch_face and variant == 96:
             raise ValueError("--prefetch-face 仅支持 Wav2Lip256")
         self.avatar = video.name
         self.frame_timings = frame_timings
         self.prefetch_face = prefetch_face
-        self.device = render_device(device, original_root is not None)
-        self.face_size = 96 if original_root else 256
+        self.device = render_device(device, variant == 96)
+        self.face_size = variant
         for path in (video, weights, detector_weights):
             if not path.is_file():
                 raise FileNotFoundError(path)
-        if not (engine_root / "avatars" / "wav2lip" / "models").is_dir():
-            raise ValueError(f"找不到 Wav2Lip256 模型源码：{engine_root}")
+        if variant == 96:
+            # The official SD-NOGAN checkpoint includes the traced forward pass.
+            model = torch.jit.load(str(weights), map_location="cpu")
+        else:
+            from .model import Wav2Lip
 
-        sys.path.insert(0, str(engine_root.resolve()))
-        from avatars.wav2lip.audio import melspectrogram
-
-        if original_root is None:
-            from avatars.wav2lip.models import Wav2Lip
-
+            model = Wav2Lip()
             checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
             state = {key.removeprefix("module."): value for key, value in checkpoint["state_dict"].items()}
-        else:
-            if not (original_root / "models" / "wav2lip.py").is_file():
-                raise ValueError(f"找不到原版 Wav2Lip 模型源码：{original_root}")
-            sys.path.insert(0, str(original_root.resolve()))
-            from models.wav2lip import Wav2Lip
+            model.load_state_dict(state)
 
-            # The upstream SD-NOGAN release packages its weights in TorchScript.
-            state = torch.jit.load(str(weights), map_location="cpu").state_dict()
-
-        self.melspectrogram = melspectrogram
         self.version = fingerprint("wav2lip-sfd-smooth5-pad10-v1", [detector_weights])
         self.detector_weights = detector_weights
         self.cache = directory
         self.apply_portrait(self.prepare_portrait(video))
 
-        self.model = Wav2Lip()
-        self.model.load_state_dict(state)
-        self.model = self.model.to(self.device).eval()
+        self.model = model.to(self.device).eval()
         self.batch(self.features(bytes(MEDIA_FRAME_BYTES * BATCH_SIZE)), 0, 0, BATCH_SIZE)
 
     def prepare_portrait(self, video, *, rebuild=False, progress=None):
-        from avatars.wav2lip.face_detection.detection.sfd.sfd_detector import SFDDetector
-
         directory = self.cache / fingerprint(self.version, [video])
         with prepare_cache(directory, rebuild) as staging:
             if staging is not None:
                 prepared = staging / "frames"
                 prepared.mkdir()
                 count = cache_video(video, prepared, progress)
-                boxes = detect_faces(SFDDetector("cpu", path_to_detector=str(self.detector_weights)),
+                boxes = detect_faces(SFDDetector(self.detector_weights),
                                      count, lambda i: cv2.imread(str(prepared / f"{i}.jpg")), progress)
                 (prepared / "boxes.json").write_text(json.dumps(np.asarray(boxes).tolist()))
                 prepared.rename(directory)
@@ -185,7 +174,7 @@ class Wav2LipRenderer:
         if timing:
             trace["source_read_ns"] = perf_counter_ns()
         audio = torch.from_numpy(windows[:, None]).to(self.device)
-        if timing:
+        if timing and self.face_size == 256:
             prediction = self.profile_forward(trace, audio, frames, indices, opening_faces, first, count)
         elif opening_faces is None:
             prediction = self.model(audio, self.face_tensor(frames, indices))

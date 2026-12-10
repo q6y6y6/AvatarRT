@@ -159,11 +159,11 @@ def create_app(renderer, first_batch=BATCH_SIZE, *, stream_batch=BATCH_SIZE, pro
 
 def main():
     parser = argparse.ArgumentParser(description="AvatarRT Wav2Lip 人物驱动")
-    parser.add_argument("--original-root", type=Path, help="使用原版 96×96 模型源码及官方 SD-NOGAN 权重")
+    parser.add_argument("--variant", type=int, choices=(256, 96), default=256,
+                        help="96 版需要官方 SD-NOGAN TorchScript 模型")
     parser.add_argument("--device", choices=("default", "cuda"), default="default")
     parser.add_argument("--video", type=Path, required=True)
     parser.add_argument("--weights", type=Path, required=True)
-    parser.add_argument("--engine-root", type=Path, required=True)
     parser.add_argument("--detector-weights", type=Path, required=True)
     parser.add_argument("--port", type=int, default=19184)
     parser.add_argument("--prefetch-face", action="store_true", help="流式首批为 1 或 2 帧时预编码本句前两帧（Wav2Lip256）")
@@ -182,9 +182,9 @@ def main():
     directory = library_dir / "wav2lip"
     directory.mkdir(parents=True, exist_ok=True)
     try:
-        renderer = Wav2LipRenderer(args.video, args.weights, args.engine_root, args.detector_weights,
-                                   directory, args.original_root, args.device, args.prefetch_face,
-                                   args.frame_timings)
+        renderer = Wav2LipRenderer(video, args.weights, args.detector_weights, directory,
+                                   variant=args.variant, device=args.device,
+                                   prefetch_face=args.prefetch_face, frame_timings=args.frame_timings)
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     app = create_app(renderer, args.first_batch, stream_batch=args.stream_batch,

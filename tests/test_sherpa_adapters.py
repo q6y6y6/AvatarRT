@@ -12,7 +12,7 @@ import numpy as np
 from aiohttp.test_utils import TestClient, TestServer
 
 from avatarrt.__main__ import RECOGNIZERS
-from avatarrt.adapters.tts.vits_worker import MODEL, create_app
+from avatarrt.adapters.tts.vits.worker import MODEL, create_app
 from avatarrt.adapters.vad.sherpa import SherpaVAD
 
 

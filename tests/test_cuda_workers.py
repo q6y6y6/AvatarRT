@@ -11,7 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from avatarrt.adapters.dialogue.http_dialogue import HTTPDialogue
 from avatarrt.adapters.dialogue.qwen_worker import create_app as chat_app
-from avatarrt.adapters.tts.qwen_worker import QwenSpeech, create_app as speech_app
+from avatarrt.adapters.tts.qwen.worker import QwenSpeech, create_app as speech_app
 
 
 class WorkerTests(IsolatedAsyncioTestCase):
@@ -94,14 +94,14 @@ class SpeechGenerationTests(TestCase):
 @skipUnless(find_spec("torch") and find_spec("cv2"), "requires the renderer environment")
 class DeviceTests(TestCase):
     def test_explicit_cuda_never_falls_back(self):
-        from avatarrt.adapters.avatar.wav2lip_worker import render_device
+        from avatarrt.adapters.avatar.wav2lip.worker import render_device
         with patch("torch.cuda.is_available", return_value=True):
             self.assertEqual(render_device("cuda", False), "cuda")
         with patch("torch.cuda.is_available", return_value=False), self.assertRaisesRegex(RuntimeError, "CUDA"):
             render_device("cuda", True)
 
     def test_default_keeps_mac_policy(self):
-        from avatarrt.adapters.avatar.wav2lip_worker import render_device
+        from avatarrt.adapters.avatar.wav2lip.worker import render_device
         with patch("torch.backends.mps.is_available", return_value=True):
             self.assertEqual(render_device("default", False), "mps")
         with patch("torch.backends.mps.is_available", return_value=False):

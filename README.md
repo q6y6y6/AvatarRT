@@ -1,31 +1,27 @@
 # AvatarRT
 
-AvatarRT 是一个面向实时数字人对话的模块化推理与交互框架。用户可在浏览器中通过麦克风连续对话，浏览器同步播放合成语音和人物画面。支持的语言取决于接入的模型及其配置。
+AvatarRT 是面向实时数字人对话的推理与交互框架。打开浏览器，允许麦克风后即可和数字人连续对话。回答时同步播放语音和口型画面，用户可以随时开口打断。
 
-## 功能
+- 在通话中查看语音转写和回答。
+- 导入自己的单人视频，在网页人物库切换对话人物。
+- 独立更换说话检测、语音识别、对话、语音合成或人物驱动模型。
 
-- 通过语音自动发起问答，支持在数字人播报时开口打断。
-- 数字人待机时循环播放人物视频，开口时切换到与音频同步的口型画面。
-- 可独立替换语音活动检测、语音识别、对话生成、语音合成和人物驱动模块。
-- 支持在浏览器查看本次通话的转写和回答。
+## 部署
 
-## 快速开始
+| 运行环境 | 安装指南 |
+| --- | --- |
+| Apple Silicon Mac | [在 Apple Silicon Mac 上部署](docs/deployment/apple-silicon.md) |
+| Linux / WSL2，NVIDIA RTX 3060 12 GiB | [在 Linux RTX 3060 上部署](docs/deployment/linux-rtx3060.md) |
 
-[本机部署指南](docs/local-setup.md)提供 Apple Silicon Mac 上的安装、模型准备和启动步骤。
+指南包含依赖、启动命令和首次通话的验收步骤。安装时按[模型与人物素材清单](docs/models.md)准备权重和一个 25 fps 单人正脸视频。当前部署指南面向单用户浏览器通话。
 
-[RTX 3060 部署指南](docs/rtx3060.md)提供 Linux CUDA 服务的环境、启停和浏览器访问步骤。RTX 3060 默认使用通过同机复测的 160 ms 稳定配置。
+## 使用与开发
 
-## 文档
-
-- [网页人物库](docs/avatar-management-design.md)支持从视频准备人物，并为下次通话选人。
-- [人物后端](docs/avatar-backends.md)介绍 Wav2Lip、Ditto 和 MuseTalk 的选择、部署及实测。
-- [架构与模型接入](docs/architecture.md)涵盖模块边界、人物驱动接口和回归测试。
-- [模块替换验证](docs/module-swaps.md)列出五类模块的启动参数、实测结果和验证范围。
-- [性能实验索引](docs/performance.md)列出测试配置、测量方法与适用范围。
-- [与 LiveTalking 的能力对照](docs/comparison.md)记录两者的部署、集成与媒体输出差异。
-
-当前推荐单用户、浏览器 WebSocket 通话。模型、权重和人物素材需另行准备，使用条件见[模型清单](docs/models.md)。
+- [管理人物库](docs/avatar-library.md)介绍导入视频、准备素材和选择下一次通话的人物。
+- [选择人物驱动](docs/avatar-backends.md)介绍 Wav2Lip256、MuseTalk 1.5 和 Ditto 的配置。
+- [更换模型或服务](docs/module-swaps.md)列出识别、合成、对话和人物服务的替换参数。
+- [架构与服务接口](docs/architecture.md)说明会话链路、媒体协议和回归测试命令。
 
 ## 许可证
 
-[MIT License](LICENSE)
+项目代码采用 [MIT 许可证](LICENSE)。随仓库分发的第三方推理代码见[第三方声明](THIRD_PARTY_NOTICES.md)。模型权重适用各自的使用条款。

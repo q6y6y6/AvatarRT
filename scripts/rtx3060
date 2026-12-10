@@ -78,7 +78,7 @@ check_gpu() {
   done <<< "$pids"
 }
 launch() {
-  local role=$1 port=$2 path=$3
+  local role=$1 port=$2 path=$3 health
   shift 3
   check_owner "$role"
   if [[ $(state "$role") != active ]]; then
@@ -102,7 +102,16 @@ launch() {
     local pid
     pid=$(systemctl --user show "$(unit "$role")" -p MainPID --value)
     if ss -Hlntp "sport = :$port" | grep -Fq "pid=$pid," &&
-       curl -fsS --max-time 2 "http://127.0.0.1:$port$path" >/dev/null 2>&1; then return; fi
+       health=$(curl -fsS --max-time 2 "http://127.0.0.1:$port$path" 2>/dev/null); then
+      if [[ "$role" == avatar ]]; then
+        local actual
+        actual=$("$py" -c 'import json,sys; h=json.load(sys.stdin); print(h.get("backend") or ("wav2lip" if h.get("face_size") else h.get("model")))' <<< "$health")
+        if [[ "$actual" != "$backend" ]]; then
+          echo "Running backend is $actual. Run $0 stop before starting $backend." >&2; return 1
+        fi
+      fi
+      return 0
+    fi
     sleep 1
   done
   echo "$role failed readiness check; see $root/logs/$role.log" >&2; return 1
@@ -118,19 +127,50 @@ if [[ -e "$root/tts-env" || -L "$root/tts-env" ]]; then
   speech_cmd=("$root/tts-env/bin/python")
 fi
 [[ -x "$py" ]] || { echo "Create $root/env using docs/rtx3060.md" >&2; exit 1; }
+video="$root/assets/portrait.mp4"
+backend=${AVATARRT_AVATAR_BACKEND:-wav2lip}
+avatar_files=()
+case "$backend" in
+  wav2lip)
+    avatar_files=(models/wav2lip256.pth models/s3fd-619a316812.pth engine/avatars/wav2lip/audio.py)
+    avatar_cmd=("$py" -m avatarrt.adapters.avatar.wav2lip_worker --device cuda
+      --engine-root "$root/engine" --weights "$root/models/wav2lip256.pth"
+      --detector-weights "$root/models/s3fd-619a316812.pth" "${avatar_args[@]}") ;;
+  ditto)
+    avatar_py=${AVATARRT_AVATAR_PYTHON:-$root/ditto-env/bin/python}
+    [[ -x "$avatar_py" ]] || { echo "Missing Ditto interpreter: $avatar_py" >&2; exit 1; }
+    avatar_files=(ditto-box/avatars/ditto_avatar.py ditto-weights/ditto_cfg/v0.4_hubert_cfg_pytorch.pkl
+      ditto-weights/ditto_pytorch/aux_models/hubert_streaming_fix_kv.onnx)
+    avatar_cmd=(/usr/bin/env "PYTHONPATH=$repo:$root/ditto-box" "$avatar_py"
+      -m avatarrt.adapters.avatar.ditto_worker --workspace "$root") ;;
+  musetalk)
+    avatar_py=${AVATARRT_AVATAR_PYTHON:-$root/musetalk-env/bin/python}
+    [[ -x "$avatar_py" ]] || { echo "Missing MuseTalk interpreter: $avatar_py" >&2; exit 1; }
+    avatar_files=(musetalk-src/avatars/musetalk/models/unet.py musetalk-models/musetalkV15/{unet.pth,musetalk.json}
+      musetalk-models/{sd-vae,whisper}/config.json musetalk-models/whisper/preprocessor_config.json models/s3fd-619a316812.pth)
+    for spec in sd-vae/diffusion_pytorch_model whisper/pytorch_model; do
+      weight="musetalk-models/$spec.bin"
+      safe="musetalk-models/$spec.safetensors"
+      [[ "$spec" != whisper/* ]] || safe="musetalk-models/whisper/model.safetensors"
+      [[ ! -f "$root/$safe" ]] || weight=$safe
+      avatar_files+=("$weight")
+    done
+    avatar_cmd=(/usr/bin/env "PYTHONPATH=$repo:$root/musetalk-src" "$avatar_py"
+      -m avatarrt.adapters.avatar.musetalk_worker --models "$root/musetalk-models"
+      --cache "$root/cache/musetalk" --detector-weights "$root/models/s3fd-619a316812.pth") ;;
+  *) echo "Unknown avatar backend: $backend" >&2; exit 2 ;;
+esac
 for file in "models/$llm/config.json" "models/$tts/config.json" \
     models/sensevoice-small-int8/{model.int8.onnx,tokens.txt} models/silero_vad.onnx \
-    models/{wav2lip256,s3fd-619a316812}.pth assets/portrait.mp4 engine/avatars/wav2lip/audio.py; do
+    assets/portrait.mp4 "${avatar_files[@]}"; do
   if [[ ! -f "$root/$file" || ! -r "$root/$file" || ! -s "$root/$file" ]]; then
-    echo "Missing, empty or unreadable: $root/$file. See docs/models.md." >&2; exit 1
+    echo "Missing, empty or unreadable: $root/$file. See docs/models.md and docs/avatar-backends.md." >&2; exit 1
   fi
 done
 launch dialogue 19381 /health "$py" -m avatarrt.adapters.dialogue.qwen_worker --model-dir "$root/models/$llm"
 launch speech 19382 /health "${speech_cmd[@]}" \
   -m avatarrt.adapters.tts.qwen_worker --model-dir "$root/models/$tts" --voice Serena
-launch avatar 19383 /health "$py" -m avatarrt.adapters.avatar.wav2lip_worker --device cuda --port 19383 \
-  --engine-root "$root/engine" --video "$root/assets/portrait.mp4" --weights "$root/models/wav2lip256.pth" \
-  --detector-weights "$root/models/s3fd-619a316812.pth" "${avatar_args[@]}"
+launch avatar 19383 /health "${avatar_cmd[@]}" --video "$video" --port 19383
 launch web 19380 / "$py" -m avatarrt --port 19380 --llm-url http://127.0.0.1:19381/v1/chat/completions \
   --llm-model "$llm" --tts-url http://127.0.0.1:19382/v1/audio/speech --tts-model "$tts" --tts-voice Serena \
   --avatar-input "$avatar_input" --tts-format "$tts_format" \

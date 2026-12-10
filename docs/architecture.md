@@ -12,14 +12,22 @@ avatarrt/
     asr/            语音识别
     vad/            语音活动检测
     dialogue/       对话生成
-    tts/            语音合成
-    avatar/         人物驱动
+    tts/            语音合成 HTTP 客户端
+      qwen/         Qwen TTS 模型和 worker
+      vits/         VITS 模型和 worker
+    avatar/         人物 HTTP 客户端、句段流和共用画面处理
+      wav2lip/      Wav2Lip 渲染、音频特征和 worker
+      ditto/        Ditto 渲染和 worker
+      musetalk/     MuseTalk 渲染和 worker
   web/              浏览器界面、采音和播放
+scripts/            部署及启停命令
 tests/              回归测试
 configs/            预留的配置示例目录
 assets/             预留的可公开演示素材目录
 docs/               部署与模型接入文档
 ```
+
+带独立服务的人物和语音合成模型将实现与启动入口放在同一个模型子包。部署命令使用 `python -m avatarrt.adapters.avatar.<模型>.worker` 或对应的 `tts` 入口，既有的 `<模型>_worker` 命令继续兼容。
 
 - ASR 接收完整语段并返回转写，VAD 接收 16 kHz 音频帧并返回说话状态和已完成的语段。启动入口分别装配识别器和 VAD 工厂，每次开启收音时创建独立的 VAD 实例。替换其中一个只需实现对应接口并在启动入口装配。[模型接口](../avatarrt/adapters/contracts.py)
 - 对话适配器逐段返回文本，语音适配器产出 22,050 Hz 单声道 16 位小端 PCM。会话按句请求人物画面，把每帧 JPEG 与相同时间段的 PCM 成对交付。

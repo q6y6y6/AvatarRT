@@ -46,7 +46,7 @@ HF_HUB_OFFLINE=1 ../avatarrt-tts-venv/bin/python -m mlx_audio.server \
 ```sh
 python3.12 -m venv ../avatarrt-avatar-venv
 ../avatarrt-avatar-venv/bin/python -m pip install torch==2.9.1 opencv-python-headless librosa==1.0.0 aiohttp soxr tqdm
-../avatarrt-avatar-venv/bin/python -m avatarrt.adapters.avatar.wav2lip_worker \
+../avatarrt-avatar-venv/bin/python -m avatarrt.adapters.avatar.wav2lip.worker \
   --video ../assets/portrait.mp4 --engine-root ../engine \
   --weights ../models/wav2lip256.pth --detector-weights ../models/s3fd-619a316812.pth
 ```

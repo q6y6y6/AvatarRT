@@ -38,7 +38,7 @@ start_app
 VITS 使用框架已有的 sherpa-onnx 2.0.1。解压模型包并保留字典和 FST 文件。音色 66 的输出由现有 HTTP 适配器重采样。浏览器打断后，可在 sherpa 的下一个生成回调停止后续计算，已经开始的原生计算块仍可能运行至回调边界。
 
 ```sh
-.venv/bin/python -m avatarrt.adapters.tts.vits_worker \
+.venv/bin/python -m avatarrt.adapters.tts.vits.worker \
   --model-dir /path/to/replacement-models/vits-icefall-zh-aishell3 --port 19185
 ```
 
@@ -53,7 +53,7 @@ mlx_lm.server --host 127.0.0.1 --port 19191 --model /path/to/replacement-models/
 ```sh
 git clone https://github.com/Rudrabha/Wav2Lip /path/to/replacement-models/Wav2Lip
 git -C /path/to/replacement-models/Wav2Lip checkout bac9a81e63ecc153202353372e5724b83d9e6322
-../avatarrt-avatar-venv/bin/python -m avatarrt.adapters.avatar.wav2lip_worker \
+../avatarrt-avatar-venv/bin/python -m avatarrt.adapters.avatar.wav2lip.worker \
   --port 19186 --original-root /path/to/replacement-models/Wav2Lip \
   --video /path/to/same-portrait.mp4 --engine-root /path/to/model-source \
   --weights /path/to/replacement-models/Wav2Lip-SD-NOGAN.pt \

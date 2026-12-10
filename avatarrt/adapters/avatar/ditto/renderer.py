@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import numpy as np
 import soxr
 
-from ..contracts import MEDIA_FRAME_BYTES, RATE
-from .frames import encode_jpeg, source_index
+from ...contracts import MEDIA_FRAME_BYTES, RATE
+from ..frames import encode_jpeg, source_index
 
 
 class Ditto:

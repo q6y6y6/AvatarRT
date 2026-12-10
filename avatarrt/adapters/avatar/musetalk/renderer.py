@@ -9,9 +9,9 @@ import numpy as np
 import soxr
 import torch
 
-from ..contracts import MEDIA_FRAME_BYTES, RATE
-from .frames import encode_jpeg, source_index
-from .portrait import cache_video, composite, detect_faces
+from ...contracts import MEDIA_FRAME_BYTES, RATE
+from ..frames import encode_jpeg, source_index
+from ..portrait import cache_video, composite, detect_faces
 
 
 def portrait_key(files):

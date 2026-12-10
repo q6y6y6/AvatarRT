@@ -45,6 +45,24 @@ class AvatarLibraryTests(IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
+    def test_retry_cleans_only_selected_portrait_staging(self):
+        from avatarrt.adapters.avatar.portrait import prepare_cache
+
+        target = self.root / "portrait"
+        staging = self.root / ".portrait.preparing"
+        staging.mkdir()
+        (staging / "incomplete.jpg").touch()
+        other = self.root / ".other.preparing"
+        other.mkdir()
+        with prepare_cache(target, True) as work:
+            self.assertFalse((work / "incomplete.jpg").exists())
+            (work / "complete").mkdir()
+            (work / "complete").rename(target)
+        self.assertFalse(staging.exists())
+        self.assertTrue(other.exists())
+        with prepare_cache(target, False) as work:
+            self.assertIsNone(work)
+
     async def upload(self, data):
         form = FormData()
         form.add_field("name", "人物 B")

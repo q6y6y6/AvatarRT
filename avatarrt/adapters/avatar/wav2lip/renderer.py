@@ -1,5 +1,3 @@
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import json
 import sys
 from contextlib import ExitStack
@@ -8,7 +6,7 @@ import cv2
 import numpy as np
 import soxr
 import torch
-from ..portrait import cache_video, composite, detect_faces, fingerprint, discard_cached_portrait
+from ..portrait import cache_video, composite, detect_faces, fingerprint, prepare_cache
 from ..frames import encode_jpeg, source_index
 from .features import MODEL_RATE
 from ...contracts import AVATAR_FPS, MEDIA_FRAME_BYTES, RATE
@@ -77,11 +75,9 @@ class Wav2LipRenderer:
         from avatars.wav2lip.face_detection.detection.sfd.sfd_detector import SFDDetector
 
         directory = self.cache / fingerprint(self.version, [video])
-        if rebuild:
-            discard_cached_portrait(directory)
-        if not directory.exists():
-            with TemporaryDirectory(dir=self.cache) as staging:
-                prepared = Path(staging) / "frames"
+        with prepare_cache(directory, rebuild) as staging:
+            if staging is not None:
+                prepared = staging / "frames"
                 prepared.mkdir()
                 count = cache_video(video, prepared, progress)
                 boxes = detect_faces(SFDDetector("cpu", path_to_detector=str(self.detector_weights)),

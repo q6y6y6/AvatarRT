@@ -1,8 +1,6 @@
 """MuseTalk 1.5 inference using the LiveTalking model loaders."""
 import json
 from copy import copy
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
@@ -11,7 +9,7 @@ import torch
 
 from ...contracts import MEDIA_FRAME_BYTES, RATE
 from ..frames import encode_jpeg, source_index
-from ..portrait import cache_video, composite, detect_faces, fingerprint, discard_cached_portrait
+from ..portrait import cache_video, composite, detect_faces, fingerprint, prepare_cache
 
 
 def whisper_windows(features, start, count):
@@ -53,11 +51,9 @@ class MuseTalk:
         avatar_id = fingerprint(self.version, [video])
         self.cache.mkdir(parents=True, exist_ok=True)
         directory = self.cache / avatar_id
-        if rebuild:
-            discard_cached_portrait(directory)
-        if not directory.exists():
-            with TemporaryDirectory(dir=self.cache) as stage:
-                prepared = Path(stage) / "portrait"
+        with prepare_cache(directory, rebuild) as stage:
+            if stage is not None:
+                prepared = stage / "portrait"
                 prepared.mkdir()
                 count = cache_video(video, prepared, progress)
 

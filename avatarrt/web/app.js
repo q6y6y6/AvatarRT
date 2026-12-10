@@ -11,6 +11,7 @@ const idle = new IdleLoop(unavailable => { $("poster-error").hidden = !unavailab
 const transition = document.createElement("canvas");
 let mode, transitionAt;
 let callClosed = false;
+let waitingForPortrait = false;
 let audio, playback, active = 0, sequence = 0;
 let ended = false, response;
 let decoding = Promise.resolve(), displayedFrame;
@@ -202,6 +203,10 @@ function animate() {
     const frame = idle.next() || (leavingSpeech && idle.frame(0));
     if (frame && (displayedFrame !== frame || transitionAt !== undefined)) {
       present(frame, "idle");
+      if (waitingForPortrait) {
+        waitingForPortrait = false;
+        $("mic-toggle").disabled = false;
+      }
       displayedFrame = frame;
     } else if (leavingSpeech && !frame) {
       picture.clearRect(0, 0, canvas.width, canvas.height);
@@ -216,12 +221,14 @@ const microphone = setupMicrophone(ws, getAudio, message => {
   if (message.state === "transcript") void submitTranscript(message);
 });
 function ready(portrait) {
-  animate();
+  waitingForPortrait = Boolean(portrait);
   $("open-library").hidden = !portrait;
   $("current-avatar").textContent = portrait?.name || "";
-  $("mic-toggle").disabled = $("hangup").disabled = false;
+  $("hangup").disabled = false;
+  $("mic-toggle").disabled = waitingForPortrait;
   document.querySelector(".stage").toggleAttribute("data-connected", true);
   reset(portrait?.error || "就绪");
+  animate();
 }
 
 function closeCall(title) {

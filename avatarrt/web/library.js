@@ -27,7 +27,7 @@ async function refresh() {
       image.alt = item.name;
       const label = document.createElement("div");
       const state = item.backends[backend];
-      const status = {ready:"已就绪", queued:"排队中，结束当前通话后可准备", running:"正在准备素材",
+      const status = {ready:"已就绪", queued:backend === "wav2lip" ? "等待上一个准备任务" : "等待 GPU 空闲，通话中请先挂断", running:"正在准备素材",
                       unprepared:"待准备", failed:item.error};
       label.textContent = [item.name, backend, item.progress ? `${item.progress.stage} ${item.progress.done}/${item.progress.total}` : status[state], active === item.id && "当前人物",
                            next === item.id && "下次使用"].filter(Boolean).join(" · ");

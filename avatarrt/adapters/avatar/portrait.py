@@ -1,4 +1,6 @@
 """Prepare source frames and composite a model patch into its face box."""
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import shutil
 
@@ -72,7 +74,22 @@ def fingerprint(version, files):
     return digest.hexdigest()
 
 
-def discard_cached_portrait(directory):
-    """Drop only the selected adapter's generated files on an explicit retry."""
-    if directory.exists():
-        shutil.rmtree(directory)
+@contextmanager
+def prepare_cache(directory, rebuild):
+    """Serialize publication and reclaim a prior worker's interrupted build."""
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    staging = directory.with_name(f".{directory.name}.preparing")
+    with directory.with_name(f".{directory.name}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if staging.exists():
+            shutil.rmtree(staging)
+        if rebuild and directory.exists():
+            shutil.rmtree(directory)
+        if directory.exists():
+            yield None
+            return
+        staging.mkdir()
+        try:
+            yield staging
+        finally:
+            shutil.rmtree(staging)

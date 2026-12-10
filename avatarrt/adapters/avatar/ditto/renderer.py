@@ -3,7 +3,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import cv2
@@ -12,7 +11,7 @@ import soxr
 
 from ...contracts import MEDIA_FRAME_BYTES, RATE
 from ..frames import encode_jpeg, source_index
-from ..portrait import fingerprint, discard_cached_portrait
+from ..portrait import fingerprint, prepare_cache
 
 
 class Ditto:
@@ -69,35 +68,31 @@ class Ditto:
         from avatars.ditto_avatar import load_avatar
 
         avatar_id = "portrait-" + fingerprint(self.version, [video])[:24]
-        marker = self.workspace / "data/avatars" / avatar_id / "ditto.json"
-        if rebuild:
-            discard_cached_portrait(marker.parent)
-        if not marker.exists():
-            from core.aux_models.insightface_det import InsightFaceDet
-            detect = InsightFaceDet(**self.detector_config)
-            cap = cv2.VideoCapture(str(video))
-            try:
-                count = 0
-                while True:
-                    ok, frame = cap.read()
-                    if not ok:
-                        break
-                    count += 1
-                    if progress:
-                        progress("检测人脸", count, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
-                    boxes, _ = detect(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                    if len(boxes) != 1:
-                        raise ValueError(f"第 {count} 帧需要一张正脸，检测到 {len(boxes)} 张")
-                if not count:
-                    raise ValueError("无法读取人物视频")
-            finally:
-                cap.release()
-            parent = marker.parent.parent
-            parent.mkdir(parents=True, exist_ok=True)
-            with TemporaryDirectory(dir=parent) as stage:
-                prepared = generate_avatar(str(video), avatar_id, save_path=stage,
+        directory = self.workspace / "data/avatars" / avatar_id
+        with prepare_cache(directory, rebuild) as stage:
+            if stage is not None:
+                from core.aux_models.insightface_det import InsightFaceDet
+                detect = InsightFaceDet(**self.detector_config)
+                cap = cv2.VideoCapture(str(video))
+                try:
+                    count = 0
+                    while True:
+                        ok, frame = cap.read()
+                        if not ok:
+                            break
+                        count += 1
+                        if progress:
+                            progress("检测人脸", count, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+                        boxes, _ = detect(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                        if len(boxes) != 1:
+                            raise ValueError(f"第 {count} 帧需要一张正脸，检测到 {len(boxes)} 张")
+                    if not count:
+                        raise ValueError("无法读取人物视频")
+                finally:
+                    cap.release()
+                prepared = generate_avatar(str(video), avatar_id, save_path=str(stage),
                                            progress_callback=(lambda n: progress("生成人物素材", n, 100)) if progress else None)
-                Path(prepared).rename(marker.parent)
+                Path(prepared).rename(directory)
         payload = load_avatar(avatar_id)
         if not len(payload[1]):
             raise ValueError("人物缓存没有待机帧")

@@ -1,15 +1,17 @@
 """LiveTalking Ditto TensorRT adapter."""
-import hashlib
+import json
 import os
+import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import soxr
 
 from ...contracts import MEDIA_FRAME_BYTES, RATE
 from ..frames import encode_jpeg, source_index
+from ..portrait import fingerprint, prepare_cache
 
 
 class Ditto:
@@ -23,19 +25,19 @@ class Ditto:
             raise ValueError("Ditto rewrites its configuration. Supply a private copy.")
         os.environ.update(DITTO_HOME=str(workspace / "ditto-src"),
                           DITTO_CFG=str(cfg), DITTO_WEIGHTS=str(weights / "ditto_pytorch"))
-        from avatars.ditto.genavatar import generate_avatar
-        from avatars.ditto_avatar import DittoReal, load_avatar, load_model
+        from avatars.ditto_avatar import DittoReal, load_model
 
-        with video.open("rb") as source:
-            self.avatar_id = "portrait-" + hashlib.file_digest(source, "sha256").hexdigest()[:16]
-        marker = workspace / "data/avatars" / self.avatar_id / "ditto.json"
-        if not marker.exists():
-            parent = marker.parent.parent
-            parent.mkdir(parents=True, exist_ok=True)
-            with TemporaryDirectory(dir=parent) as stage:
-                prepared = generate_avatar(str(video), self.avatar_id, save_path=stage)
-                Path(prepared).rename(marker.parent)
-        self.payload = load_avatar(self.avatar_id)
+        sys.path.insert(0, str(workspace / "ditto-src"))
+        from core.atomic_components.cfg import parse_cfg
+        params = parse_cfg(str(cfg), str(weights / "ditto_pytorch"))
+        registrar, defaults = params[0], params[-1]
+        self.detector_config = registrar["insightface_det_cfg"]
+        paths = [Path(value) for settings in registrar.values() for key, value in settings.items()
+                 if key.endswith("_path") and value]
+        crop = {key: defaults[key] for key in ("max_size", "crop_scale", "crop_vx_ratio", "crop_vy_ratio",
+                                                "crop_flag_do_rot", "smo_k_s")}
+        self.workspace = workspace
+        self.version = fingerprint("ditto-v04-face-check-v2" + json.dumps(crop, sort_keys=True), sorted(paths))
         try:
             self.model = load_model()
         except (RuntimeError, AttributeError) as error:
@@ -53,12 +55,52 @@ class Ditto:
                 return source_index(self._gen_frame_idx, self.n_frames)
 
         self.real = AvatarRTDitto
-        self.idle = [encode_jpeg(frame) for frame in self.payload[1]]
+
         self.options = SimpleNamespace(fps=25, sessionid=0, tts="", transport="", batch_size=10,
-                                       l=0, r=0, avatar_id=self.avatar_id)
+                                       l=0, r=0, avatar_id="")
+        self.apply_portrait(self.prepare_portrait(video))
 
         # Construct the TensorRT lane before advertising readiness.
         self.open(0).close()
+
+    def prepare_portrait(self, video, *, rebuild=False, progress=None):
+        from avatars.ditto.genavatar import generate_avatar
+        from avatars.ditto_avatar import load_avatar
+
+        avatar_id = "portrait-" + fingerprint(self.version, [video])[:24]
+        directory = self.workspace / "data/avatars" / avatar_id
+        with prepare_cache(directory, rebuild) as stage:
+            if stage is not None:
+                from core.aux_models.insightface_det import InsightFaceDet
+                detect = InsightFaceDet(**self.detector_config)
+                cap = cv2.VideoCapture(str(video))
+                try:
+                    count = 0
+                    while True:
+                        ok, frame = cap.read()
+                        if not ok:
+                            break
+                        count += 1
+                        if progress:
+                            progress("检测人脸", count, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+                        boxes, _ = detect(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                        if len(boxes) != 1:
+                            raise ValueError(f"第 {count} 帧需要一张正脸，检测到 {len(boxes)} 张")
+                    if not count:
+                        raise ValueError("无法读取人物视频")
+                finally:
+                    cap.release()
+                prepared = generate_avatar(str(video), avatar_id, save_path=str(stage),
+                                           progress_callback=(lambda n: progress("生成人物素材", n, 100)) if progress else None)
+                Path(prepared).rename(directory)
+        payload = load_avatar(avatar_id)
+        if not len(payload[1]):
+            raise ValueError("人物缓存没有待机帧")
+        return avatar_id, payload, [encode_jpeg(frame) for frame in payload[1]]
+
+    def apply_portrait(self, portrait):
+        self.avatar_id, self.payload, self.idle = portrait
+        self.options.avatar_id = self.avatar_id
 
     def open(self, start):
         session = self.real(self.options, self.model, self.payload)

@@ -91,3 +91,11 @@ dialog h2 { margin: 0; }
   .brand { display: none; }
   footer { padding-top: 6px; }
 }
+
+#library { overflow: auto; }
+#import-avatar, #avatars { display: grid; gap: 12px; margin-top: 16px; }
+#import-avatar label { display: grid; gap: 6px; }
+#import-avatar input { max-width: 100%; font: inherit; }
+#avatars article { display: grid; grid-template-columns: 80px 1fr; align-items: center; gap: 10px; padding-block: 10px; border-top: 1px solid #ffffff24; }
+#avatars img { width: 80px; height: 64px; object-fit: cover; border-radius: 8px; }
+#avatars button { grid-column: 2; }

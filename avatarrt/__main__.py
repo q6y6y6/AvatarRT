@@ -1,11 +1,13 @@
 import argparse
+import asyncio
 import json
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, WSServerHandshakeError, WSMsgType, web
 
 from .adapters import Recognizer, VoiceActivityDetector
 from .adapters.asr.paraformer import Paraformer
@@ -52,8 +54,35 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
         origin = request.headers.get("Origin")
         if origin and origin != f"{request.scheme}://{request.host}":
             raise web.HTTPForbidden()
-        ws = web.WebSocketResponse(max_msg_size=8192, heartbeat=30)
-        await ws.prepare(request)
+        async with AsyncExitStack() as stack:
+            try:
+                lease = await stack.enter_async_context(client.ws_connect(avatar_url.rstrip("/") + "/portrait-session"))
+            except WSServerHandshakeError as exc:
+                if exc.status != 404:
+                    raise web.HTTPBadGateway(text="人物服务连接失败") from exc
+                current = None
+            else:
+                current = await lease.receive_json()
+            ws = web.WebSocketResponse(max_msg_size=8192, heartbeat=30)
+            await ws.prepare(request)
+            if request.query.get("portrait") == "1":
+                await ws.send_json(dict(type="portrait", portrait=current))
+            if current is None:
+                return await conversation(request, ws)
+
+            async def watch_worker():
+                async for _ in lease:
+                    pass
+                await ws.close(code=1011, message=b"Avatar worker disconnected")
+
+            watcher = asyncio.create_task(watch_worker())
+            try:
+                return await conversation(request, ws)
+            finally:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+
+    async def conversation(request, ws):
         session = Session(request.app[HTTP_DIALOGUE], request.app[HTTP_SPEECH],
                           request.app[HTTP_AVATAR], ws.send_json)
 
@@ -128,7 +157,19 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
             await session.close()
         return ws
 
+    async def library(request):
+        origin = request.headers.get("Origin")
+        if origin and origin != f"{request.scheme}://{request.host}":
+            raise web.HTTPForbidden()
+        async with client.request(request.method, avatar_url.rstrip("/") + request.path,
+                                  headers={"Content-Type": request.headers.get("Content-Type", "application/octet-stream")},
+                                  data=request.content if request.can_read_body else None,
+                                  allow_redirects=False) as response:
+            return web.Response(status=response.status, body=await response.read(),
+                                content_type=response.content_type, headers={"Cache-Control": "no-store"})
+
     async def open_model_client(app):
+        nonlocal client
         timeout = ClientTimeout(total=90, connect=5, sock_read=30)
         try:
             async with ClientSession(timeout=timeout) as client:
@@ -142,7 +183,13 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
         finally:
             recognizer.close()
 
+    client = None
     app = web.Application()
+    for method, path in (("GET", "/api/avatars"), ("POST", "/api/avatars"), ("PUT", "/api/avatars/next"),
+                         ("GET", "/api/avatars/{id:[0-9a-f]{64}}/preview"),
+                         ("POST", "/api/avatars/{id:[0-9a-f]{64}}/prepare"),
+                         ("GET", "/api/avatar-jobs/{id:[0-9a-f]{32}}")):
+        app.router.add_route(method, path, library)
     app.router.add_get("/", index)
     app.router.add_get("/avatar/idle.jpg", avatar_poster)
     app.router.add_get("/ws", connect)

@@ -20,7 +20,7 @@
   <main class="room">
     <header class="brand">
       <svg aria-hidden="true"><use href="#wave"/></svg>
-      <strong>AvatarRT</strong><h1>数字人对话</h1>
+      <strong>AvatarRT</strong><h1>数字人对话</h1><span id="current-avatar"></span>
     </header>
     <section class="stage" aria-label="数字人通话画面">
       <canvas id="avatar-frame" width="640" height="360" aria-label="人物画面" role="img"></canvas>
@@ -42,9 +42,20 @@
     </section>
     <footer>
       <p class="input-status"><svg aria-hidden="true"><use href="#wave"/></svg><span id="mic-status" role="status">麦克风已关闭</span></p>
+      <button type="button" hidden id="open-library" aria-haspopup="dialog">人物</button>
       <button type="button" id="show-chat" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#chat"/></svg>对话记录</button>
     </footer>
   </main>
+  <dialog id="library" aria-labelledby="library-title">
+    <header><h2 id="library-title">人物</h2><button id="close-library" aria-label="关闭人物库">×</button></header>
+    <form id="import-avatar">
+      <label>人物名称<input name="name" maxlength="80" required></label>
+      <label>人物视频 · 25 fps MP4<input name="video" type="file" accept="video/mp4" required></label>
+      <button>导入人物</button>
+    </form>
+    <p id="library-status" role="status"></p><div id="avatars"></div>
+  </dialog>
+  <script type="module" src="/assets/library.js"></script>
   <dialog id="chat-panel" aria-labelledby="chat-title">
     <header><h2 id="chat-title">对话记录</h2><button id="close-chat" type="button" aria-label="关闭对话记录">×</button></header>
     <div id="conversation" role="log" aria-label="本次对话记录"></div>

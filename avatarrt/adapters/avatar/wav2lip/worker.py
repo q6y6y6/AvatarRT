@@ -2,13 +2,14 @@ import argparse
 import asyncio
 import base64
 import json
+from copy import copy
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 from uuid import uuid4
 from aiohttp import web
+from ..library import Library
 from .features import PhraseFeatures
 from ...contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, MEDIA_FRAME_BYTES
 from .renderer import BATCH_SIZE, Wav2LipRenderer, render_device
@@ -26,8 +27,8 @@ def create_app(renderer, first_batch=BATCH_SIZE, *, stream_batch=BATCH_SIZE, pro
                                   "device": renderer.device, "avatar": renderer.avatar})
 
     @lru_cache(maxsize=64)
-    def idle_jpeg(index):
-        return (renderer.directory / f"{index}.jpg").read_bytes()
+    def idle_jpeg(directory, index):
+        return (directory / f"{index}.jpg").read_bytes()
 
     async def idle(request):
         try:
@@ -36,13 +37,14 @@ def create_app(renderer, first_batch=BATCH_SIZE, *, stream_batch=BATCH_SIZE, pro
             raise web.HTTPBadRequest(text="无效的待机帧")
         if not 0 <= index < renderer.frame_count:
             raise web.HTTPNotFound()
-        jpeg = await asyncio.to_thread(idle_jpeg, index)
+        jpeg = await asyncio.to_thread(idle_jpeg, renderer.directory, index)
         return web.Response(body=jpeg, content_type="image/jpeg", headers={
             "Cache-Control": "no-store", "X-Avatar-Frames": str(renderer.frame_count),
             "X-Avatar-Fps": str(AVATAR_FPS),
         })
 
-    async def render(request):
+    async def render(request, model=renderer):
+        renderer = copy(model)
         if request.content_type != "application/octet-stream":
             raise web.HTTPUnsupportedMediaType(text="需要 application/octet-stream")
         pcm = await request.read()
@@ -68,7 +70,8 @@ def create_app(renderer, first_batch=BATCH_SIZE, *, stream_batch=BATCH_SIZE, pro
             await response.write((json.dumps({"type": "done", "frames": count}) + "\n").encode())
         return response
 
-    async def render_stream(request):
+    async def render_stream(request, model=renderer):
+        renderer = copy(model)
         try:
             start = int(request.query.get("start_frame", "0"))
             if start < 0:
@@ -170,18 +173,24 @@ def main():
                         help="流式稳态推理批量，整句接口不受影响")
     parser.add_argument("--first-batch", type=int, choices=(1, 2, BATCH_SIZE), default=BATCH_SIZE,
                         help="流式句段开头的推理批量，之后恢复常规批量")
+    parser.add_argument("--library-dir", type=Path, help="人物库目录，默认位于人物原片旁的 avatar-library")
     args = parser.parse_args()
+    video = args.video.resolve()
+    library_dir = (args.library_dir or video.parent / "avatar-library").resolve()
     if args.first_batch > args.stream_batch:
         parser.error("--first-batch 不能大于 --stream-batch")
-    with TemporaryDirectory(prefix="avatarrt-frames-") as directory:
-        try:
-            renderer = Wav2LipRenderer(args.video, args.weights, args.engine_root, args.detector_weights,
-                                       Path(directory), args.original_root, args.device, args.prefetch_face,
-                                       args.frame_timings)
-        except (FileNotFoundError, ValueError, RuntimeError) as exc:
-            parser.error(str(exc))
-        web.run_app(create_app(renderer, args.first_batch, stream_batch=args.stream_batch,
-                               profile=args.frame_timings is not None), host="127.0.0.1", port=args.port, handler_cancellation=True)
+    directory = library_dir / "wav2lip"
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        renderer = Wav2LipRenderer(args.video, args.weights, args.engine_root, args.detector_weights,
+                                   directory, args.original_root, args.device, args.prefetch_face,
+                                   args.frame_timings)
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        parser.error(str(exc))
+    app = create_app(renderer, args.first_batch, stream_batch=args.stream_batch,
+                     profile=args.frame_timings is not None)
+    Library(library_dir, renderer, "wav2lip", video).install(app)
+    web.run_app(app, host="127.0.0.1", port=args.port, handler_cancellation=True)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ import { IdleLoop } from "./idle-loop.js";
 import { setupMicrophone } from "./microphone.js";
 
 const $ = id => document.getElementById(id);
-const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws");
+const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws?portrait=1");
 const schedule = new PlaybackSchedule(Number(new URLSearchParams(location.search).get("buffer_ms")));
 const canvas = $("avatar-frame");
 const picture = canvas.getContext("2d");
@@ -11,6 +11,7 @@ const idle = new IdleLoop(unavailable => { $("poster-error").hidden = !unavailab
 const transition = document.createElement("canvas");
 let mode, transitionAt;
 let callClosed = false;
+let waitingForPortrait = false;
 let audio, playback, active = 0, sequence = 0;
 let ended = false, response;
 let decoding = Promise.resolve(), displayedFrame;
@@ -202,6 +203,10 @@ function animate() {
     const frame = idle.next() || (leavingSpeech && idle.frame(0));
     if (frame && (displayedFrame !== frame || transitionAt !== undefined)) {
       present(frame, "idle");
+      if (waitingForPortrait) {
+        waitingForPortrait = false;
+        $("mic-toggle").disabled = false;
+      }
       displayedFrame = frame;
     } else if (leavingSpeech && !frame) {
       picture.clearRect(0, 0, canvas.width, canvas.height);
@@ -211,16 +216,20 @@ function animate() {
   }
   requestAnimationFrame(animate);
 }
-animate();
 
 const microphone = setupMicrophone(ws, getAudio, message => {
   if (message.state === "transcript") void submitTranscript(message);
 });
-ws.onopen = () => {
-  $("mic-toggle").disabled = $("hangup").disabled = false;
+function ready(portrait) {
+  waitingForPortrait = Boolean(portrait);
+  $("open-library").hidden = !portrait;
+  $("current-avatar").textContent = portrait?.name || "";
+  $("hangup").disabled = false;
+  $("mic-toggle").disabled = waitingForPortrait;
   document.querySelector(".stage").toggleAttribute("data-connected", true);
-  reset("就绪");
-};
+  reset(portrait?.error || "就绪");
+  animate();
+}
 
 function closeCall(title) {
   if (callClosed) return;
@@ -251,6 +260,7 @@ $("close-chat").onclick = () => $("chat-panel").close();
 ws.onmessage = event => {
   if (callClosed) return;
   const msg = JSON.parse(event.data);
+  if (msg.type === "portrait") { ready(msg.portrait); return; }
   if (msg.type === "voice" && msg.state === "speaking" && active && msg.stopped_turn === active) {
     reset("已被插话打断");
   }

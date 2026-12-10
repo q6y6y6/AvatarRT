@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import soxr
 import torch
-from ..portrait import cache_video, composite, detect_faces
+from ..portrait import cache_video, composite, detect_faces, fingerprint, prepare_cache
 from ..frames import encode_jpeg, source_index
 from .features import MODEL_RATE
 from ...contracts import AVATAR_FPS, MEDIA_FRAME_BYTES, RATE
@@ -45,7 +45,6 @@ class Wav2LipRenderer:
 
         sys.path.insert(0, str(engine_root.resolve()))
         from avatars.wav2lip.audio import melspectrogram
-        from avatars.wav2lip.face_detection.detection.sfd.sfd_detector import SFDDetector
 
         if original_root is None:
             from avatars.wav2lip.models import Wav2Lip
@@ -62,15 +61,39 @@ class Wav2LipRenderer:
             state = torch.jit.load(str(weights), map_location="cpu").state_dict()
 
         self.melspectrogram = melspectrogram
-        self.directory = directory
-        self.frame_count = cache_video(video, directory)
-        self.boxes = detect_faces(SFDDetector(
-            "cpu", path_to_detector=str(detector_weights)), self.frame_count, self.read_frame)
+        self.version = fingerprint("wav2lip-sfd-smooth5-pad10-v1", [detector_weights])
+        self.detector_weights = detector_weights
+        self.cache = directory
+        self.apply_portrait(self.prepare_portrait(video))
 
         self.model = Wav2Lip()
         self.model.load_state_dict(state)
         self.model = self.model.to(self.device).eval()
         self.batch(self.features(bytes(MEDIA_FRAME_BYTES * BATCH_SIZE)), 0, 0, BATCH_SIZE)
+
+    def prepare_portrait(self, video, *, rebuild=False, progress=None):
+        from avatars.wav2lip.face_detection.detection.sfd.sfd_detector import SFDDetector
+
+        directory = self.cache / fingerprint(self.version, [video])
+        with prepare_cache(directory, rebuild) as staging:
+            if staging is not None:
+                prepared = staging / "frames"
+                prepared.mkdir()
+                count = cache_video(video, prepared, progress)
+                boxes = detect_faces(SFDDetector("cpu", path_to_detector=str(self.detector_weights)),
+                                     count, lambda i: cv2.imread(str(prepared / f"{i}.jpg")), progress)
+                (prepared / "boxes.json").write_text(json.dumps(np.asarray(boxes).tolist()))
+                prepared.rename(directory)
+        boxes = json.loads((directory / "boxes.json").read_text())
+        if not boxes or not all((directory / f"{i}.jpg").is_file() for i in range(len(boxes))):
+            raise ValueError("人物帧缓存不完整，请重新准备")
+        if cv2.imread(str(directory / "0.jpg")) is None:
+            raise ValueError("无法读取人物待机帧")
+        return video.name, directory, boxes
+
+    def apply_portrait(self, portrait):
+        self.avatar, self.directory, self.boxes = portrait
+        self.frame_count = len(self.boxes)
 
     def read_frame(self, index):
         frame = cv2.imread(str(self.directory / f"{index}.jpg"))

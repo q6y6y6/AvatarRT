@@ -32,3 +32,24 @@ class MuseTalkStreamingTests(TestCase):
         self.assertEqual(list(phrase.push(b"", True)), list(range(11, 16)))
         self.assertEqual(len(model.last_window), 12 * MEDIA_FRAME_BYTES)
         self.assertEqual(list(phrase.push(b"", True)), [])
+
+    def test_decoder_uses_engine_for_full_batches_and_falls_back_after_failure(self):
+        import torch
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from avatarrt.adapters.avatar.musetalk.models import VAE
+
+        vae = VAE.__new__(VAE)
+        vae.scale = 0.5
+        vae.model = Mock()
+        vae.model.decode.side_effect = lambda x: SimpleNamespace(sample=x)
+        fast = vae.decoder = Mock(side_effect=[torch.ones(4, 3, 2, 2), RuntimeError("engine failed")])
+        zeros = torch.zeros(4, 3, 2, 2)
+        self.assertTrue((vae.decode_latents(zeros) == 255).all())
+        self.assertTrue((vae.decode_latents(zeros[:1]) == 128).all())
+        with self.assertLogs("avatarrt.adapters.avatar.musetalk.models", level="WARNING"):
+            self.assertTrue((vae.decode_latents(zeros) == 128).all())
+        self.assertTrue((vae.decode_latents(zeros) == 128).all())
+        self.assertIsNone(vae.decoder)
+        self.assertEqual(fast.call_count, 2)
+        self.assertEqual(vae.model.decode.call_count, 3)

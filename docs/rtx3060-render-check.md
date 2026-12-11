@@ -1,5 +1,8 @@
 # RTX 3060 人物渲染复测
 
+Wav2Lip 的端到端首音、MuseTalk 及 Ditto 的 20 秒长句绘制间隔见[实时交互复测](interactive-latency-3060.md)。
+
+
 2026-12-11，代码基线 `d43c940`。在线服务运行 `eaa2c2f`，两次提交之间只有文档变动。部署使用 WSL2 和 12 GiB RTX 3060。
 
 ## 模型来源

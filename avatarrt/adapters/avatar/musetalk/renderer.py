@@ -16,8 +16,9 @@ from .models import PositionalEncoding, VAE, WhisperFeatures, load_unet
 
 def whisper_windows(features, start, count):
     # The streaming UNet consumes ten Whisper rows, starting 80 ms before the frame.
-    return np.stack([features[2 * i - 4:2 * i + 6].reshape(-1, 384)
-                     for i in range(start, start + count)])
+    return torch.stack([
+        features[2 * i - 4:2 * i + 6].reshape(-1, 384) for i in range(start, start + count)
+    ])
 
 
 class MuseTalk:
@@ -81,8 +82,8 @@ class MuseTalk:
     @torch.inference_mode()
     def batch(self, pcm, start, count):
         audio = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768
-        features = self.whisper.audio2feat(soxr.resample(audio, RATE, 16000))
-        context = self.position(torch.from_numpy(whisper_windows(features, 4, count)).half().cuda())
+        features = self.whisper.audio2feat(soxr.resample(audio, RATE, 16000), 12 + 2 * count)
+        context = self.position(whisper_windows(features, 4, count))
         indices = [source_index(start + i, len(self.idle)) for i in range(count)]
         latent = self.latents[indices].half().cuda()
         patches = self.vae.decode_latents(self.unet(latent, self.timestep, encoder_hidden_states=context).sample)

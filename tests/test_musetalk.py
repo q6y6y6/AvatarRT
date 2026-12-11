@@ -11,7 +11,8 @@ class MuseTalkStreamingTests(TestCase):
     def test_whisper_rows_are_centered_on_each_video_frame(self):
         from avatarrt.adapters.avatar.musetalk.renderer import whisper_windows
 
-        rows = np.broadcast_to(np.arange(24)[:, None, None], (24, 5, 384))
+        import torch
+        rows = torch.arange(24)[:, None, None].expand(24, 5, 384)
         windows = whisper_windows(rows, 4, 4)
         for i, window in enumerate(windows):
             np.testing.assert_array_equal(window[::5, 0], np.arange(4 + 2*i, 14 + 2*i))

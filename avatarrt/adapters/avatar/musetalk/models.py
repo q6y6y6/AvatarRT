@@ -67,8 +67,8 @@ class WhisperFeatures:
         model = WhisperModel.from_pretrained(directory, local_files_only=True)
         self.encoder = model.encoder.eval().requires_grad_(False).to(device="cuda", dtype=torch.float16)
 
-    def audio2feat(self, samples):
+    def audio2feat(self, samples, rows):
         features = self.extractor(samples, return_tensors="pt", sampling_rate=16000).input_features
         features = features.to(device="cuda", dtype=torch.float16)
         states = self.encoder(features, output_hidden_states=True).hidden_states
-        return torch.stack(states, dim=2).squeeze(0).cpu().numpy()
+        return torch.stack([state[0, :rows] for state in states], dim=1)

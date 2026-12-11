@@ -394,7 +394,9 @@ class TRTWarpHybrid:
                     out = c_out["out"]
                     outs.append(out.float() if out.dtype != torch.float32
                                 else out.clone())
-                del keep[:]
+                    # All consumers run on this torch stream. Once the
+                    # output is cloned, later chains can reuse its scratch.
+                    keep.clear()
         if device_out:
             return outs
         torch.cuda.current_stream().synchronize()

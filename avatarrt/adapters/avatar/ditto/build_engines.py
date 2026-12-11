@@ -65,7 +65,18 @@ def build_engine(source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", type=Path, required=True, help="Ditto weights directory")
-    weights = parser.parse_args().models.resolve()
+    parser.add_argument("--lmdm-only", action="store_true", help="build only the motion engine from the published ONNX")
+    args = parser.parse_args()
+    weights = args.models.resolve()
+    if args.lmdm_only:
+        graph = weights / "ditto_onnx/lmdm_v0.4_hubert.onnx"
+        if not graph.is_file():
+            parser.error(f"Download ditto_onnx/lmdm_v0.4_hubert.onnx from digital-avatar/ditto-talkinghead to {graph}")
+        with TemporaryDirectory(prefix=".engine-build-", dir=weights) as directory:
+            engine = Path(directory) / "lmdm_v0.4_hubert_fp16_trt10.engine"
+            engine.write_bytes(build_engine(graph))
+            engine.replace(weights / engine.name)
+        return
     paths = {
         "hyb_segA": "warp_hybrid_engines/hyb_segA.engine",
         "hyb_segB": "warp_hybrid_engines/hyb_segB.engine",

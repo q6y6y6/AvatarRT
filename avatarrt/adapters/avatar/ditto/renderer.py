@@ -17,7 +17,7 @@ from ._vendor.core.atomic_components.avatar_registrar import AvatarRegistrar, sm
 from ._vendor.core.atomic_components.cfg import parse_cfg
 from ._vendor.core.atomic_components.condition_handler import ConditionHandler
 from ._vendor.core.atomic_components.motion_stitch import MotionStitch
-from ._vendor.core.atomic_components.putback import PutBackNumpy
+from .paste import PortraitPaste
 from ._vendor.core.aux_models.hubert_stream import HubertStreaming
 from ._vendor.trt_decode_batch import TRTDecodeBatch
 from ._vendor.trt_warp_hybrid import TRTWarpHybrid
@@ -57,8 +57,8 @@ class Ditto:
         self.decoder = TRTDecodeBatch(weights / "warp_b10_engines/decoder_b10_fp16.engine")
         if self.warp.feature_edge != 64 or self.decoder.batch != BATCH_SIZE:
             raise ValueError("Ditto needs 512-pixel warp engines and a 10-frame decoder")
-        self.putback = PutBackNumpy()
-        self.details = {"hubert_device": hubert_device}
+        self.putback = PortraitPaste()
+        self.details = {"hubert_device": hubert_device, "motion_backend": self.motion.lmdm.model_type}
         crop_keys = ("max_size", "crop_scale", "crop_vx_ratio", "crop_vy_ratio", "crop_flag_do_rot", "smo_k_s")
         config_paths = sorted({Path(path) for settings in registrar.values() for key, path in settings.items()
                                if key.endswith("_path") and path})

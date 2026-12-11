@@ -71,6 +71,23 @@ repo/scripts/rtx3060 status
 
 构建产物保存在 `ditto-weights/warp_hybrid_engines/` 和 `ditto-weights/warp_b10_engines/`。更换显卡或 TensorRT 版本后重新构建。
 
+### 加速 Ditto 运动模型
+
+在 RTX 3060 上可用 TensorRT 运行 LMDM。下载[官方 LMDM ONNX](https://huggingface.co/digital-avatar/ditto-talkinghead/blob/main/ditto_onnx/lmdm_v0.4_hubert.onnx)，放到 `ditto-weights/ditto_onnx/`，然后在目标显卡单独构建。已有的 warp 和 decoder 引擎可继续使用。
+
+```sh
+repo/scripts/rtx3060 stop
+(
+  cd repo
+  ../ditto-env/bin/python -m avatarrt.adapters.avatar.ditto.build_engines \
+    --models ../ditto-weights --lmdm-only
+)
+AVATARRT_AVATAR_BACKEND=ditto repo/scripts/rtx3060 start
+curl -fsS http://127.0.0.1:19383/health
+```
+
+健康接口的 `motion_backend` 应为 `tensorrt`。要恢复 PyTorch，停服后将 `ditto-weights/lmdm_v0.4_hubert_fp16_trt10.engine` 移出模型目录，再按原命令启动。更换 GPU 或 TensorRT 版本后应在本机重建。[同机复测](rtx3060-render-check.md)
+
 ## 检查与切回默认后端
 
 使用 `curl -f http://127.0.0.1:19383/health` 核对人物后端和源帧数。启动失败时查看 `logs/avatar.log`。已经有对应 Python 环境时，可用 `AVATARRT_AVATAR_PYTHON` 指定其解释器的绝对路径。

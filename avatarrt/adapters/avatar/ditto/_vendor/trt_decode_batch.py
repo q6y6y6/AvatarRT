@@ -1,10 +1,8 @@
 """Static-B decoder engine for Ditto's SPADE decoder (TensorRT 10, fp16).
 
-B is the LMDM window (10 online frames per pass) — the engine is FROZEN at
-B=10 on purpose: static-shape kernels are TRT's fastest, and the LMDM emits
-exactly 10 frames per pass so the whole window takes ONE engine call
-instead of ten (measured 31.8 -> 25.9 ms/frame, and one synchronize per
-window instead of ten).
+The decoder has a static batch size, selected at build time. The motion
+model still produces ten rows at a time; callers may decode smaller groups
+to present the first frame sooner.
 
 A partial window (< B) is padded with the last real frame and the pads are
 dropped from the result — outputs for real frames are unaffected (verified:

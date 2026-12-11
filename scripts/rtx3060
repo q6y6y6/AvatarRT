@@ -144,6 +144,13 @@ launch() {
         if [[ "$actual" != "$backend" ]]; then
           echo "Running backend is $actual. Run $0 stop before starting $backend." >&2; return 1
         fi
+        if [[ "$backend" == ditto ]]; then
+          local active_batch
+          active_batch=$("$py" -c 'import json,sys; print(json.load(sys.stdin).get("decoder_batch", 10))' <<< "$health")
+          if [[ "$active_batch" != "$batch" ]]; then
+            echo "Ditto is using decoder batch $active_batch. Run $0 stop before starting batch $batch." >&2; return 1
+          fi
+        fi
       fi
       return 0
     fi
@@ -174,11 +181,13 @@ case "$backend" in
   ditto)
     avatar_py=${AVATARRT_AVATAR_PYTHON:-$root/ditto-env/bin/python}
     [[ -x "$avatar_py" ]] || { echo "Missing Ditto interpreter: $avatar_py" >&2; exit 1; }
+    batch=${AVATARRT_DITTO_DECODER_BATCH:-10}
+    case $batch in 1|5|10) ;; *) echo "Expected AVATARRT_DITTO_DECODER_BATCH=1, 5 or 10" >&2; exit 2 ;; esac
     avatar_files=(ditto-weights/ditto_cfg/v0.4_hubert_cfg_pytorch.pkl
       ditto-weights/ditto_pytorch/aux_models/hubert_streaming_fix_kv.onnx
       ditto-weights/warp_hybrid_engines/hyb_seg{A,B,C}.engine
-      ditto-weights/warp_b10_engines/decoder_b10_fp16.engine)
-    avatar_cmd=("$avatar_py" -m avatarrt.adapters.avatar.ditto.worker --workspace "$root") ;;
+      "ditto-weights/warp_b${batch}_engines/decoder_b${batch}_fp16.engine")
+    avatar_cmd=("$avatar_py" -m avatarrt.adapters.avatar.ditto.worker --workspace "$root" --decoder-batch "$batch") ;;
   musetalk)
     avatar_py=${AVATARRT_AVATAR_PYTHON:-$root/musetalk-env/bin/python}
     [[ -x "$avatar_py" ]] || { echo "Missing MuseTalk interpreter: $avatar_py" >&2; exit 1; }

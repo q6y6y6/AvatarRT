@@ -10,11 +10,8 @@ from ._vendor.trt_warp_hybrid import (
 
 def export_graphs(weights, staging):
     import onnx
-    import torch
     from onnx import shape_inference
     from onnx.utils import Extractor
-
-    from ._vendor.core.models.modules.spade_generator import SPADEDecoder
 
     names = ["feature_3d", "kp_source", "kp_driving"]
     segments = (
@@ -30,14 +27,21 @@ def export_graphs(weights, staging):
         onnx.save(model, staging / f"{name}.onnx")
     del warp, extractor, model
 
+    export_decoder(weights, staging, 10)
+
+
+def export_decoder(weights, staging, batch):
+    import torch
+    from ._vendor.core.models.modules.spade_generator import SPADEDecoder
+
     decoder = SPADEDecoder().eval()
     state = torch.load(weights / "ditto_pytorch/models/decoder.pth", map_location="cpu", weights_only=True)
     decoder.load_state_dict(state)
     decoder = decoder.to("cuda")
     with torch.no_grad():
         torch.onnx.export(
-            decoder, (torch.zeros((10, 256, 64, 64), device="cuda"),),
-            staging / "decoder_b10.onnx", input_names=["feature"], output_names=["output"],
+            decoder, (torch.zeros((batch, 256, 64, 64), device="cuda"),),
+            staging / f"decoder_b{batch}.onnx", input_names=["feature"], output_names=["output"],
             opset_version=17, dynamo=False,
         )
     del decoder
@@ -65,7 +69,10 @@ def build_engine(source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", type=Path, required=True, help="Ditto weights directory")
-    parser.add_argument("--lmdm-only", action="store_true", help="build only the motion engine from the published ONNX")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--decoder-only", type=int, choices=(1, 5, 10), metavar="BATCH",
+                       help="build only the static decoder for this batch size")
+    group.add_argument("--lmdm-only", action="store_true", help="build only the motion engine from the published ONNX")
     args = parser.parse_args()
     weights = args.models.resolve()
     if args.lmdm_only:
@@ -77,15 +84,21 @@ def main():
             engine.write_bytes(build_engine(graph))
             engine.replace(weights / engine.name)
         return
-    paths = {
+    warp_paths = {
         "hyb_segA": "warp_hybrid_engines/hyb_segA.engine",
         "hyb_segB": "warp_hybrid_engines/hyb_segB.engine",
         "hyb_segC": "warp_hybrid_engines/hyb_segC.engine",
-        "decoder_b10": "warp_b10_engines/decoder_b10_fp16.engine",
     }
     with TemporaryDirectory(prefix=".engine-build-", dir=weights) as directory:
         staging = Path(directory)
-        export_graphs(weights, staging)
+        batch = args.decoder_only or 10
+        name = f"decoder_b{batch}"
+        paths = {name: f"warp_b{batch}_engines/{name}_fp16.engine"}
+        if args.decoder_only:
+            export_decoder(weights, staging, batch)
+        else:
+            export_graphs(weights, staging)
+            paths = {**warp_paths, **paths}
         for graph in paths:
             print(f"Building {graph}", flush=True)
             (staging / graph).write_bytes(build_engine(staging / f"{graph}.onnx"))

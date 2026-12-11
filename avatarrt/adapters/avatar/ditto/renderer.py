@@ -13,7 +13,6 @@ from ...contracts import AVATAR_FPS, MEDIA_FRAME_BYTES, RATE
 from ..frames import encode_jpeg, source_index
 from ..portrait import fingerprint, prepare_cache
 from ._vendor.core.atomic_components.audio2motion import Audio2Motion
-from ._vendor.core.atomic_components.avatar_registrar import AvatarRegistrar, smooth_x_s_info_lst
 from ._vendor.core.atomic_components.cfg import parse_cfg
 from ._vendor.core.atomic_components.condition_handler import ConditionHandler
 from ._vendor.core.atomic_components.motion_stitch import MotionStitch
@@ -30,7 +29,7 @@ HUBERT_WINDOW = 6480
 class Ditto:
     name = "ditto"
 
-    def __init__(self, workspace, video, hubert_device):
+    def __init__(self, workspace, video, hubert_device, decoder_batch=BATCH_SIZE):
         if not torch.cuda.is_available():
             raise RuntimeError("Ditto requires a CUDA device")
         weights = workspace / "ditto-weights"
@@ -54,11 +53,15 @@ class Ditto:
             str(models / "aux_models/hubert_streaming_fix_kv.onnx"), device=hubert_device,
         )
         self.warp = TRTWarpHybrid(weights / "warp_hybrid_engines")
-        self.decoder = TRTDecodeBatch(weights / "warp_b10_engines/decoder_b10_fp16.engine")
-        if self.warp.feature_edge != 64 or self.decoder.batch != BATCH_SIZE:
-            raise ValueError("Ditto needs 512-pixel warp engines and a 10-frame decoder")
+        self.decoder = TRTDecodeBatch(weights / f"warp_b{decoder_batch}_engines/decoder_b{decoder_batch}_fp16.engine")
+        if self.warp.feature_edge != 64 or self.decoder.batch != decoder_batch:
+            raise ValueError(f"Ditto needs 512-pixel warp engines and a {decoder_batch}-frame decoder")
         self.putback = PortraitPaste()
-        self.details = {"hubert_device": hubert_device, "motion_backend": self.motion.lmdm.model_type}
+        self.details = {
+            "decoder_batch": self.decoder.batch,
+            "hubert_device": hubert_device,
+            "motion_backend": self.motion.lmdm.model_type,
+        }
         crop_keys = ("max_size", "crop_scale", "crop_vx_ratio", "crop_vy_ratio", "crop_flag_do_rot", "smo_k_s")
         config_paths = sorted({Path(path) for settings in registrar.values() for key, path in settings.items()
                                if key.endswith("_path") and path})
@@ -76,6 +79,8 @@ class Ditto:
         directory = self.cache / avatar_id
         with prepare_cache(directory, rebuild) as staging:
             if staging is not None:
+                from ._vendor.core.atomic_components.avatar_registrar import AvatarRegistrar, smooth_x_s_info_lst
+
                 registrar = AvatarRegistrar(**self.registrar_config)
                 capture = cv2.VideoCapture(str(video))
                 try:
@@ -174,11 +179,17 @@ class Phrase:
         indices = [source_index(self.start + self.emitted + i, count) for i in range(keep)]
         chains = [(index, *self.stitch(self.portrait["x_s_info_lst"][index], pose))
                   for index, pose in zip(indices, motion[:keep], strict=True)]
-        warped = torch.stack(self.engine.warp.run_batch_dev(chains)).reshape(-1, 256, 64, 64)
-        patches = self.engine.decoder(warped).permute(0, 2, 3, 1).clamp(0, 1).mul(255).round().byte().cpu().numpy()
-        for index, patch in zip(indices, patches, strict=True):
-            frame = self.engine.putback(self.portrait["img_rgb_lst"][index], patch, self.portrait["M_c2o_lst"][index])
-            yield encode_jpeg(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+        yield from self.render_frames(chains)
+
+    def render_frames(self, chains):
+        group = self.engine.decoder.batch
+        for first in range(0, len(chains), group):
+            chunk = chains[first:first + group]
+            warped = torch.stack(self.engine.warp.run_batch_dev(chunk)).reshape(-1, 256, 64, 64)
+            patches = self.engine.decoder(warped).permute(0, 2, 3, 1).clamp(0, 1).mul(255).round().byte().cpu().numpy()
+            for (index, _, _), patch in zip(chunk, patches, strict=True):
+                frame = self.engine.putback(self.portrait["img_rgb_lst"][index], patch, self.portrait["M_c2o_lst"][index])
+                yield encode_jpeg(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
 
     def push(self, pcm, final):
         self.size += len(pcm)

@@ -88,6 +88,23 @@ curl -fsS http://127.0.0.1:19383/health
 
 健康接口的 `motion_backend` 应为 `tensorrt`。要恢复 PyTorch，停服后将 `ditto-weights/lmdm_v0.4_hubert_fp16_trt10.engine` 移出模型目录，再按原命令启动。更换 GPU 或 TensorRT 版本后应在本机重建。[同机复测](rtx3060-render-check.md)
 
+### 单独选择解码批量
+
+运动模型每次仍产生十帧。默认解码器一次处理十帧；需要比较更早交付画面与整句吞吐时，可从同一份官方 `decoder.pth` 构建较小的静态解码器。以下命令在目标 GPU 上单独构建五帧版本，原引擎保留。
+
+```sh
+repo/scripts/rtx3060 stop
+(
+  cd repo
+  ../ditto-env/bin/python -m avatarrt.adapters.avatar.ditto.build_engines \
+    --models ../ditto-weights --decoder-only 5
+)
+AVATARRT_AVATAR_BACKEND=ditto AVATARRT_DITTO_DECODER_BATCH=5 repo/scripts/rtx3060 start
+curl -fsS http://127.0.0.1:19383/health
+```
+
+可选批量为 1、5、10。构建和启动应使用相同数值，健康接口返回 `decoder_batch`。每次只加载一个解码器。要恢复默认值，停止服务后用 `AVATARRT_AVATAR_BACKEND=ditto repo/scripts/rtx3060 start` 启动。直接启动人物 worker 时对应选项为 `--decoder-batch`。吞吐和播放间隙见[同机复测](rtx3060-render-check.md)。
+
 ## 检查与切回默认后端
 
 使用 `curl -f http://127.0.0.1:19383/health` 核对人物后端和源帧数。启动失败时查看 `logs/avatar.log`。已经有对应 Python 环境时，可用 `AVATARRT_AVATAR_PYTHON` 指定其解释器的绝对路径。

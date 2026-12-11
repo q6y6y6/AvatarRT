@@ -18,7 +18,7 @@ let decoding = Promise.resolve(), displayedFrame;
 const playing = new Map();
 const buffered = [];
 let bufferedSeconds = 0;
-let outputTimer;
+let outputTimer, bufferTimer;
 
 function draw(frame) {
   if (canvas.width !== frame.width) canvas.width = frame.width;
@@ -59,6 +59,7 @@ function getAudio() {
 
 function reset(status) {
   active = 0;
+  clearTimeout(bufferTimer);
   clearTimeout(outputTimer);
   for (const [source, frame] of playing) {
     source.stop();
@@ -123,8 +124,13 @@ function queueMedia(msg) {
 function scheduleBufferedAudio() {
   if (!buffered.length) return;
 
+  clearTimeout(bufferTimer);
   let nextTime = schedule.reserve(audio.currentTime, bufferedSeconds, ended);
   if (nextTime === null) {
+    if (schedule.retryAt !== null && bufferedSeconds + 1e-9 >= schedule.initial) {
+      const delay = (schedule.retryAt - audio.currentTime) * 1000;
+      bufferTimer = setTimeout(scheduleBufferedAudio, Math.max(4, delay));
+    }
     $("status").textContent = "正在缓冲音画";
     return;
   }

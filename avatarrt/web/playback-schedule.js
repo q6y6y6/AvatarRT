@@ -8,6 +8,7 @@ export class PlaybackSchedule {
   reset() {
     this.target = this.initial;
     this.end = 0;
+    this.retryAt = null;
   }
 
   holdSpeechPose(turn, frame, nowMs) {
@@ -19,13 +20,15 @@ export class PlaybackSchedule {
   reserve(now, duration, ended) {
     let start = this.end;
     if (start <= now) {
-      if (this.end > 0) {
+      if (this.end > 0 && this.retryAt === null) {
         this.target = Math.min(0.32, this.target * 2);
-        this.end = 0;
+        this.retryAt = this.end + this.target;
       }
-      if (!ended && duration + 1e-9 < this.target) return null;
+      const deadlineReached = this.retryAt !== null && now >= this.retryAt && duration + 1e-9 >= this.initial;
+      if (!ended && duration + 1e-9 < this.target && !deadlineReached) return null;
       start = now + 0.02;
     }
+    this.retryAt = null;
     this.end = start + duration;
     return start;
   }

@@ -13,10 +13,11 @@ test("playback waits for decoded pairs and queues adjacent frames without anothe
 test("one underrun grows the target once and interruption resets it", () => {
   const s = new PlaybackSchedule(80);
   s.reserve(1, 0.08, false);
-  for (const [time, buffered] of [[2, 0.04], [2.04, 0.08], [2.08, 0.12]]) {
+  // The first reservation ends at 1.10; the recovery deadline is 1.26.
+  for (const [time, buffered] of [[1.11, 0.04], [1.15, 0.08], [1.19, 0.12]]) {
     assert.equal(s.reserve(time, buffered, false), null);
   }
-  assert.equal(s.reserve(2.12, 0.16, false), 2.14);
+  assert.equal(s.reserve(1.23, 0.16, false), 1.25);
   s.reset();
   assert.equal(s.reserve(3, 0.08, false), 3.02);
 });
@@ -37,4 +38,28 @@ test("a brief gap holds the displayed pose only on its own live turn", () => {
   assert.equal(s.holdSpeechPose(2, undefined, 1001), false);
   assert.equal(new PlaybackSchedule(160).holdSpeechPose(2, frame, 1001), false);
   assert.equal(new PlaybackSchedule(320).holdSpeechPose(2, frame, 1001), false);
+});
+
+test("recovery counts time since audio ran out and still needs the initial buffer", () => {
+  const s = new PlaybackSchedule(160);
+  s.reserve(1, 0.16, false);
+  assert.equal(s.reserve(1.2, 0.16, false), null);
+  const deadline = s.retryAt;
+  assert.ok(Math.abs(deadline - 1.50) < 1e-9);
+  assert.equal(s.reserve(deadline - 0.01, 0.20, false), null);
+  assert.equal(s.retryAt, deadline);
+  assert.equal(s.reserve(deadline, 0.20, false), deadline + 0.02);
+  assert.equal(s.retryAt, null);
+  assert.equal(s.reserve(3, 0.12, false), null);
+  assert.equal(s.reserve(3.2, 0.16, false), 3.22);
+});
+
+test("reset forgets a pending recovery and end flushes a short tail", () => {
+  const s = new PlaybackSchedule(160);
+  s.reserve(1, 0.16, false);
+  assert.equal(s.reserve(1.2, 0.04, false), null);
+  s.reset();
+  assert.equal(s.retryAt, null);
+  assert.equal(s.reserve(2, 0.04, false), null);
+  assert.equal(s.reserve(2, 0.04, true), 2.02);
 });

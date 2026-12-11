@@ -37,6 +37,24 @@ AVATARRT_AVATAR_BACKEND=musetalk repo/scripts/rtx3060 start
 repo/scripts/rtx3060 status
 ```
 
+### 在本机加速四帧 VAE 解码
+
+停止服务后，在当前显卡上构建一次 FP16 解码引擎。以 CUDA 12 的 RTX 3060 为例：
+
+```sh
+repo/scripts/rtx3060 stop
+musetalk-env/bin/python -m pip install 'tensorrt-cu12==10.13.3.9' onnx==1.19.1
+(
+  cd repo
+  ../musetalk-env/bin/python -m avatarrt.adapters.avatar.musetalk.decoder \
+    --models ../musetalk-models/sd-vae --cache ../cache/musetalk/engines
+)
+AVATARRT_AVATAR_BACKEND=musetalk repo/scripts/rtx3060 start
+curl -fsS http://127.0.0.1:19383/health
+```
+
+健康信息中的 `vae_decoder` 显示 `tensorrt` 时，四帧批次由引擎解码，一到三帧的尾段由 PyTorch 解码。引擎按 VAE 权重、配置、GPU 和 TensorRT 版本匹配。要切回 PyTorch，停服后将构建命令打印的 `.engine` 文件移出缓存目录，再启动服务。
+
 ## Ditto
 
 创建 `ditto-env/`，安装 CUDA 版 PyTorch 和适用于本机驱动的 TensorRT 10。以下命令使用 CUDA 12.6 版 PyTorch 与 TensorRT 10.13.3.9。

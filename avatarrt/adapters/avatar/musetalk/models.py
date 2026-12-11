@@ -1,5 +1,6 @@
 """Load the MuseTalk 1.5 image and audio models from local checkpoints."""
 import json
+import logging
 from math import log
 
 import numpy as np
@@ -39,6 +40,7 @@ class VAE:
             device="cuda", dtype=torch.float16,
         )
         self.scale = self.model.config.scaling_factor
+        self.decoder = None
 
     def get_latents_for_unet(self, bgr):
         rgb = torch.from_numpy(bgr[:, :, ::-1].copy()).permute(2, 0, 1) / 255
@@ -54,7 +56,16 @@ class VAE:
         return torch.cat(latents, dim=1)
 
     def decode_latents(self, latents):
-        image = self.model.decode((1 / self.scale) * latents).sample
+        scaled = (1 / self.scale) * latents
+        if self.decoder is not None and len(latents) == 4:
+            try:
+                image = self.decoder(scaled)
+            except RuntimeError as exc:
+                logging.getLogger(__name__).warning("VAE 解码切回 PyTorch：%s", exc)
+                self.decoder = None
+                image = self.model.decode(scaled).sample
+        else:
+            image = self.model.decode(scaled).sample
         rgb = (image / 2 + 0.5).clamp(0, 1).detach().cpu().permute(0, 2, 3, 1).float().numpy()
         return np.rint(rgb * 255).astype(np.uint8)[..., ::-1]
 

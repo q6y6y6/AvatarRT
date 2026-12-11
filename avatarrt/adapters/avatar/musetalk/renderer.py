@@ -11,6 +11,7 @@ from ...contracts import MEDIA_FRAME_BYTES, RATE
 from ..frames import encode_jpeg, source_index
 from ..portrait import cache_video, composite, detect_faces, fingerprint, prepare_cache
 from ..sfd import SFDDetector
+from .decoder import load_decoder
 from .models import PositionalEncoding, VAE, WhisperFeatures, load_unet
 
 
@@ -23,7 +24,10 @@ def whisper_windows(features, start, count):
 
 class MuseTalk:
     name = "musetalk"
-    details = {"version": "1.5"}
+
+    @property
+    def details(self):
+        return {"version": "1.5", "vae_decoder": "tensorrt" if self.vae.decoder else "pytorch"}
 
     def __init__(self, models, video, detector, cache):
         if not torch.cuda.is_available():
@@ -36,6 +40,8 @@ class MuseTalk:
         self.detector = detector
         self.cache = cache
         self.vae = VAE(vae_dir)
+        if (cache / "engines").is_dir():
+            self.vae.decoder = load_decoder(vae_dir, cache / "engines")
         self.apply_portrait(self.prepare_portrait(video))
         self.unet = load_unet(models / "musetalkV15")
         self.position = PositionalEncoding().half().cuda()

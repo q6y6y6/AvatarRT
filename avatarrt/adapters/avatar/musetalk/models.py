@@ -78,8 +78,16 @@ class WhisperFeatures:
         model = WhisperModel.from_pretrained(directory, local_files_only=True)
         self.encoder = model.encoder.eval().requires_grad_(False).to(device="cuda", dtype=torch.float16)
 
-    def audio2feat(self, samples, rows):
-        features = self.extractor(samples, return_tensors="pt", sampling_rate=16000).input_features
-        features = features.to(device="cuda", dtype=torch.float16)
+    def extract(self, samples, *, compact):
+        # Whisper expects 30 s. The streaming window is 480 ms. Pad past the
+        # final FFT, then repeat its silence column at the same log-mel floor.
+        size = len(samples) + 2 * self.extractor.n_fft if compact else self.extractor.n_samples
+        mel = self.extractor(samples, max_length=size, return_tensors="pt", sampling_rate=16000).input_features
+        if compact:
+            tail = mel[..., -1:].expand(-1, -1, self.extractor.nb_max_frames - mel.size(-1))
+            mel = torch.cat((mel, tail), dim=-1)
+        return mel
+
+    def encode(self, features, rows):
         states = self.encoder(features, output_hidden_states=True).hidden_states
         return torch.stack([state[0, :rows] for state in states], dim=1)

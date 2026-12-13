@@ -2,64 +2,185 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>AvatarRT · 数字人对话</title>
-  <link rel="stylesheet" href="/assets/style.css">
+  <title>AvatarRT · 实时数字人通话</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script type="module" src="assets/app.js"></script>
+  <script type="module" src="assets/library.js"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <defs>
-      <symbol id="wave" viewBox="0 0 24 24"><path d="M3 11v2m4-6v10m5-15v20m5-17v14m4-9v4"/></symbol>
       <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></symbol>
       <symbol id="mic-off" viewBox="0 0 24 24"><path d="m3 3 18 18M9 9v3a3 3 0 0 0 5 2m1-4V5a3 3 0 0 0-5.8-1M5 10v2a7 7 0 0 0 11.6 5.3M19 10v2l-.2 1.7M12 19v3m-3 0h6"/></symbol>
       <symbol id="phone" viewBox="0 0 24 24"><path d="M2.7 13.2c4.5-6.3 14.1-6.3 18.6 0 .5.8.4 1.5-.3 2.1l-1.7 1.3c-.6.5-1.4.4-1.9-.2l-2.1-2.7a11 11 0 0 0-6.6 0l-2.1 2.7c-.5.6-1.3.7-1.9.2L3 15.3c-.7-.6-.8-1.3-.3-2.1Z"/></symbol>
-      <symbol id="chat" viewBox="0 0 24 24"><path d="M20.5 14.5a3 3 0 0 1-3 3H9l-5.5 4v-15a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3Z"/><path d="M8 8h8m-8 4h5"/></symbol>
+      <symbol id="person" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="20" rx="4"/><circle cx="12" cy="9" r="3"/><path d="M6 21v-1a6 5 0 0 1 12 0v1"/></symbol>
+      <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/></symbol>
+      <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+      <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m5-5-5 5-5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+      <symbol id="history" viewBox="0 0 24 24"><path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-6 4v-4a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3Z"/><path d="M8 9h8m-8 4h5"/></symbol>
+      <symbol id="tune" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></symbol>
+      <symbol id="subtitles" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 11h2m4 0h6M6 15h6m4 0h2"/></symbol>
     </defs>
   </svg>
+
+  <template id="floating-view">
+    <canvas role="img" aria-label="人物画面"></canvas>
+    <div><span role="status"></span><button type="button" disabled>关闭麦克风</button></div>
+  </template>
+
   <main class="room">
     <header class="brand">
-      <svg aria-hidden="true"><use href="#wave"/></svg>
-      <strong>AvatarRT</strong><h1>数字人对话</h1><span id="current-avatar"></span>
+      <svg class="logo" aria-hidden="true" viewBox="0 0 36 36">
+        <path d="M3 24 12 8m-2 20L22 6m-3 22 8-15m-1 14 6-9"/>
+      </svg>
+      <strong>AvatarRT</strong><h1>实时数字人通话</h1>
+      <nav aria-label="通话选项">
+        <button type="button" hidden id="open-library" aria-haspopup="dialog" title="人物库" aria-label="人物库">
+          <svg aria-hidden="true"><use href="#person"/></svg><span>人物库</span>
+        </button>
+        <button type="button" id="show-chat" aria-haspopup="dialog" title="对话记录" aria-label="对话记录">
+          <svg aria-hidden="true"><use href="#history"/></svg><span>对话记录</span>
+        </button>
+        <button type="button" id="show-settings" aria-haspopup="dialog" title="设备与播放" aria-label="设备与播放">
+          <svg aria-hidden="true"><use href="#tune"/></svg>
+        </button>
+        <button type="button" hidden id="picture-in-picture" title="画中画" aria-label="画中画" aria-pressed="false">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><rect x="11" y="11" width="8" height="6" rx="1" fill="currentColor"/></svg>
+        </button>
+        <button type="button" hidden id="fullscreen" title="全屏" aria-label="全屏">
+          <svg aria-hidden="true"><use href="#expand"/></svg>
+        </button>
+      </nav>
     </header>
+
     <section class="stage" aria-label="数字人通话画面">
       <canvas id="avatar-frame" width="640" height="360" aria-label="人物画面" role="img"></canvas>
+      <p id="poster-error">正在加载人物预览</p>
+      <div class="stage-meta">
+        <button id="resume-audio" type="button" class="primary" hidden>恢复音频</button>
+        <p class="stage-status" role="status"><span id="status">正在检查服务</span></p>
+        <span id="current-avatar"></span>
+        <div class="stage-actions">
+          <button type="button" id="record" hidden aria-pressed="false" aria-label="开始录制" title="录制数字人画面与声音，不含麦克风">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+            <span id="record-label">录制</span>
+          </button>
+          <button type="button" id="captions-toggle" aria-pressed="true" title="切换字幕" aria-label="字幕">
+            <svg aria-hidden="true"><use href="#subtitles"/></svg><span>字幕</span>
+          </button>
+        </div>
+      </div>
+      <div id="feedback"><p id="captions" hidden></p></div>
+      <div id="call-ended" hidden>
+        <h2 id="end-title">对话已结束</h2>
+        <p id="end-detail"></p>
+        <button type="button" class="primary" id="restart">开始新对话</button>
+      </div>
+    </section>
+
+    <footer>
+      <div class="input-status">
+        <meter id="mic-meter" min="-60" max="0" value="-60" aria-label="麦克风电平（dBFS）"></meter>
+        <span id="mic-status" role="status">麦克风已关闭</span>
+      </div>
       <div class="tools" role="group" aria-label="通话控制">
-        <button id="mic-toggle" type="button" disabled>
+        <button id="mic-toggle" type="button" disabled aria-pressed="false">
           <svg aria-hidden="true"><use id="mic-icon" href="#mic-off"/></svg><span id="mic-label">开启麦克风</span>
         </button>
-        <button id="hangup" type="button" disabled>
+        <button id="interrupt" type="button" disabled>
+          <svg aria-hidden="true"><use href="#stop"/></svg>打断
+        </button>
+        <button id="hangup" type="button">
           <svg aria-hidden="true"><use href="#phone"/></svg>结束对话
         </button>
       </div>
-      <p id="poster-error" hidden>人物画面暂不可用</p>
-      <p class="stage-status" role="status"><span id="status">正在连接</span></p>
-      <div id="call-ended" hidden>
-        <svg aria-hidden="true"><use href="#phone"/></svg>
-        <h2 id="end-title">对话已结束</h2>
-        <button type="button" id="restart">开始新对话</button>
+      <div class="output-status">
+        <div class="quality" title="在“设备与播放”中查看指标口径">
+          <span>首帧到达 <b id="first-frame">—</b></span>
+          <span>播放断点 <b id="audio-gaps">—</b></span>
+        </div>
+        <span id="record-status" role="status"></span>
+        <a id="download-recording" download hidden>下载录制视频</a>
       </div>
-    </section>
-    <footer>
-      <p class="input-status"><svg aria-hidden="true"><use href="#wave"/></svg><span id="mic-status" role="status">麦克风已关闭</span></p>
-      <button type="button" hidden id="open-library" aria-haspopup="dialog">人物</button>
-      <button type="button" id="show-chat" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#chat"/></svg>对话记录</button>
     </footer>
+
+    <dialog id="settings" aria-labelledby="settings-title">
+      <header><h2 id="settings-title">设备与播放</h2><button id="close-settings" aria-label="关闭设置">×</button></header>
+      <label for="mic-device">麦克风</label>
+      <select id="mic-device"><option value="">系统默认麦克风</option></select>
+      <p id="mic-check" role="status"></p>
+      <div id="hold-setting" hidden>
+        <label><input type="checkbox" id="hold-to-talk" autocomplete="off" aria-describedby="hold-help">按住说话</label>
+        <p id="hold-help">按住时实时传输语音，看到“请说话”后开口。松开提交，移出按钮再松开或按 Esc 取消。每次最长 25 秒。</p>
+      </div>
+      <div id="pause-setting" hidden>
+        <label for="voice-pause">句尾等待</label>
+        <select id="voice-pause" autocomplete="off" aria-describedby="pause-help">
+          <option value="390">快速 · 390 ms</option>
+          <option value="550" selected>标准 · 550 ms</option>
+          <option value="870">宽松 · 870 ms</option>
+        </select>
+        <p id="pause-help"></p>
+      </div>
+      <label for="playback-volume">本页播放音量<span id="volume-value" aria-hidden="true">100%</span></label>
+      <input type="range" id="playback-volume" min="0" max="100" value="100" aria-valuetext="100%"
+        aria-describedby="volume-help" autocomplete="off">
+      <p id="volume-help">静音时录制仍会保留数字人的原声。</p>
+      <div id="speaker-setting" hidden>
+        <label for="speaker">回答音色</label>
+        <select id="speaker" autocomplete="off" aria-describedby="speaker-help"></select>
+        <p id="speaker-help">下次回答生效，当前播报会继续。</p>
+      </div>
+      <label class="framing">
+        <input type="checkbox" id="fit-video" autocomplete="off">竖屏时显示完整画面
+      </label>
+      <h3>本地录制</h3>
+      <p id="record-help">仅保存数字人画面和原声，不含麦克风或字幕。每段最多 5 分钟，约 96 MiB 时自动结束。重连后仍可下载，请在刷新或离开页面前保存。</p>
+      <h3>播放数据</h3>
+      <p>视频传输 <b id="media-mode">—</b> · 起播缓冲 <b id="buffer-value">—</b>。短句可提前播放。</p>
+      <p>首帧到达指从发出回答请求到收到首个音画包的时间，不含语音识别、解码和缓冲。</p>
+      <p>播放断点统计本轮音频未及时接上而重新起播的次数。首次播放和主动打断不计入。</p>
+    </dialog>
+
+    <dialog id="library" aria-labelledby="library-title">
+      <header><h2 id="library-title">人物库</h2><button id="close-library" aria-label="关闭人物库">×</button></header>
+      <form id="import-avatar">
+        <label>人物名称<input name="name" maxlength="80" required></label>
+        <input name="video" type="file" accept="video/mp4,.mp4" hidden>
+        <p>请使用有权上传的单人正脸 MP4，25 fps，最长 60 秒、最大 128 MiB。视频会保存到人物服务器。</p>
+        <button type="submit">导入人物视频</button>
+      </form>
+      <p id="library-status" role="status"></p>
+      <button type="button" id="retry-library" hidden>刷新人物库</button>
+      <p>选择其他已就绪的人物会结束当前通话。</p>
+      <div id="avatars"></div>
+    </dialog>
+
+    <dialog id="avatar-editor" aria-labelledby="avatar-editor-title">
+      <header><h2 id="avatar-editor-title">管理人物</h2><button id="close-editor" aria-label="关闭人物管理">×</button></header>
+      <form id="rename-avatar">
+        <label>人物名称<input name="name" maxlength="80" required></label>
+        <button type="submit" class="primary">保存名称</button>
+        <button type="button" id="remove-avatar">删除人物</button>
+        <p id="avatar-protection">默认、使用中、已选或正在准备的人物不能删除。</p>
+      </form>
+      <div id="delete-avatar" hidden>
+        <p>确定删除「<strong id="delete-target"></strong>」吗？</p>
+        <p>所有后端将失去此人物的库内原片、预览和准备记录。此操作不可撤销，模型缓存会保留。</p>
+        <div><button id="cancel-delete">取消</button><button id="confirm-delete">确认删除</button></div>
+      </div>
+      <p id="edit-status" role="alert"></p>
+    </dialog>
+
+    <dialog id="chat-panel" aria-labelledby="chat-title">
+      <header><h2 id="chat-title">对话记录</h2><button id="close-chat" type="button" aria-label="关闭对话记录">×</button></header>
+      <div id="conversation" role="log" aria-label="本次对话记录" tabindex="0"></div>
+      <button id="export-chat" type="button" disabled title="导出本次对话为 TXT">
+        <svg aria-hidden="true"><use href="#download"/></svg>导出记录
+      </button>
+    </dialog>
   </main>
-  <dialog id="library" aria-labelledby="library-title">
-    <header><h2 id="library-title">人物</h2><button id="close-library" aria-label="关闭人物库">×</button></header>
-    <form id="import-avatar">
-      <label>人物名称<input name="name" maxlength="80" required></label>
-      <input name="video" type="file" accept="video/mp4" hidden>
-      <button type="submit">导入人物视频</button>
-    </form>
-    <p id="library-status" role="status"></p><div id="avatars"></div>
-  </dialog>
-  <script type="module" src="/assets/library.js"></script>
-  <dialog id="chat-panel" aria-labelledby="chat-title">
-    <header><h2 id="chat-title">对话记录</h2><button id="close-chat" type="button" aria-label="关闭对话记录">×</button></header>
-    <div id="conversation" role="log" aria-label="本次对话记录"></div>
-  </dialog>
-  <script type="module" src="/assets/app.js"></script>
 </body>
 </html>

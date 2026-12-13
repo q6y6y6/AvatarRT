@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "avatarrt"
+version = "0.2.0"
+description = "Real-time voice gateway and browser interface for interactive avatars"
+readme = "README.md"
+requires-python = ">=3.12"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"]
+dynamic = ["dependencies"]
+
+[project.optional-dependencies]
+vp8 = ["av>=17,<18"]
+
+[project.urls]
+Repository = "https://github.com/q6y6y6/AvatarRT"
+Issues = "https://github.com/q6y6y6/AvatarRT/issues"
+
+[project.scripts]
+avatarrt = "avatarrt.__main__:main"
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+include = ["avatarrt", "avatarrt.*"]
+
+[tool.setuptools.package-data]
+avatarrt = ["web/*.html", "web/*.css", "web/*.js"]
+
+[tool.ruff]
+target-version = "py312"
+extend-exclude = ["avatarrt/adapters/avatar/ditto/_vendor"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B"]

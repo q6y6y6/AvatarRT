@@ -1,6 +1,6 @@
 # 在 Apple Silicon Mac 上部署
 
-在带 M 系列芯片的 Mac 上运行对话、合成和人物服务。需要 arm64 版 Python 3.12、Git 和可用的 PyTorch MPS。浏览器需要麦克风权限。
+在带 M 系列芯片的 Mac 上运行对话、合成和人物服务。以下依赖面向 macOS 14 及以上、arm64 版 Python 3.12、Git 和可用的 PyTorch MPS。先用 `xcode-select -p` 确认已安装命令行工具，缺少时运行 `xcode-select --install`，以便编译语音服务的 `webrtcvad` 依赖。浏览器需要麦克风权限。
 
 ## 准备工作区
 
@@ -15,11 +15,12 @@ python3.12 -m venv .venv
 
 ## 启动对话
 
-在独立终端启动对话服务。
+在独立终端准备识别模型和语音检测权重，然后启动对话服务。`--gateway-only` 只补齐缺失的网关模型，已有不同版本时会提示核对。
 
 ```sh
 python3.12 -m venv ../avatarrt-llm-venv
 ../avatarrt-llm-venv/bin/python -m pip install mlx-lm==0.32.2
+../avatarrt-llm-venv/bin/python scripts/prepare_models.py fetch --gateway-only
 ../avatarrt-llm-venv/bin/hf download mlx-community/Qwen3-4B-Instruct-2507-4bit --local-dir ../models/mac-llm
 ../avatarrt-llm-venv/bin/mlx_lm.server --host 127.0.0.1 --port 19190 --model ../models/mac-llm
 ```
@@ -42,7 +43,7 @@ HF_HUB_OFFLINE=1 ../avatarrt-tts-venv/bin/python -m mlx_audio.server \
 
 ```sh
 python3.12 -m venv ../avatarrt-avatar-venv
-../avatarrt-avatar-venv/bin/python -m pip install torch==2.9.1 opencv-python-headless librosa==1.0.0 aiohttp soxr
+../avatarrt-avatar-venv/bin/python -m pip install torch==2.9.1 opencv-python-headless==4.13.0.92 librosa==1.0.0 aiohttp soxr
 ../avatarrt-avatar-venv/bin/python -c 'import torch; assert torch.backends.mps.is_available()'
 ../avatarrt-avatar-venv/bin/python -m avatarrt.adapters.avatar.wav2lip.worker \
   --video ../assets/portrait.mp4 --weights ../models/wav2lip256.pth \
@@ -55,13 +56,14 @@ python3.12 -m venv ../avatarrt-avatar-venv
 
 ```sh
 .venv/bin/python -m avatarrt --port 8768 --avatar-url http://127.0.0.1:19184 \
+  --llm-health-url http://127.0.0.1:19190/v1/models --tts-health-url http://127.0.0.1:19183/openapi.json \
   --llm-url http://127.0.0.1:19190/v1/chat/completions --llm-model default_model \
   --asr-model-dir ../models/sensevoice-small-int8 --vad-model ../models/silero_vad.onnx \
   --tts-url http://127.0.0.1:19183/v1/audio/speech \
   --tts-model "$PWD/../models/mac-tts" --tts-voice Serena
 ```
 
-打开 [AvatarRT](http://127.0.0.1:8768/)，点击「开启麦克风」。说一句话后停顿，查看「对话记录」中的转写，确认回答的声音与口型同步。在播报中问下一句，确认旧回答停止、新回答开始。换人物见[人物库指南](../avatar-library.md)。
+此示例只开放 Serena 音色。打开 [AvatarRT](http://127.0.0.1:8768/)，点击“开启麦克风”并允许收音。说一句话后停顿，查看“对话记录”中的转写，确认回答的声音与口型同步。在播报中问下一句，确认旧回答停止、新回答开始。换人物见[人物库指南](../avatar-library.md)。
 
 ## 检查与停止
 

@@ -1,42 +1,42 @@
 # 架构与模型接入
 
-## 仓库结构
+网关在一个进程内负责收音、检测、识别与会话。三个独立推理服务用 HTTP 或 WebSocket 连接，允许各模型使用不同的 Python 环境。浏览器使用原生 JavaScript，无需前端构建。
 
-```text
-avatarrt/
-  __main__.py       启动与 WebSocket 路由
-  session.py        会话、轮次和打断
-  voice_input.py    麦克风输入的切段与转写调度
-  adapters/
-    contracts.py    模型接口和音频格式
-    asr/            语音识别
-    vad/            语音活动检测
-    dialogue/       对话生成
-    tts/            语音合成 HTTP 客户端
-      qwen/         Qwen TTS 模型和 worker
-      vits/         VITS 模型和 worker
-    avatar/         人物 HTTP 客户端、句段流和共用画面处理
-      sfd/          Wav2Lip 和 MuseTalk 共用的人脸检测
-      wav2lip/      Wav2Lip 渲染、音频特征和服务入口
-      ditto/        Ditto 渲染和 worker
-      musetalk/     MuseTalk 渲染和 worker
-  web/              浏览器界面、采音和播放
-scripts/            部署及启停命令
-tests/              回归测试
-assets/             预留的可公开演示素材目录
-docs/deployment/    按平台组织的部署指南
-docs/               功能用法与模型接入文档
+```mermaid
+flowchart LR
+    B[浏览器] -->|16 kHz 语音| V[网关 · VAD 与 ASR]
+    V -->|转写编号| B
+    B -->|确认本次转写| S[会话]
+    S -->|最近八轮与本次转写| D[对话服务]
+    D -->|SSE 句段| S
+    S -->|句段和音色| T[合成服务]
+    T -->|PCM 或 WAV| S
+    S -->|22.05 kHz PCM| A[人物驱动]
+    A -->|25 fps JPEG| S
+    S -->|PCM 配 JPEG 或 VP8| B
+    B -->|播放进度与打断| S
 ```
 
-人物驱动和语音合成的独立服务在各模型子包中实现。人物服务的入口和渲染实现见[人物驱动源码导读](../avatarrt/adapters/avatar/)。语音合成服务用 `python -m avatarrt.adapters.tts.<模型>.worker` 启动，既有的 `<模型>_worker` 命令继续兼容。
+## 从哪里改
 
-## 会话链路
+| 目标 | 入口 |
+| --- | --- |
+| 启动、参数、服务地址与凭据 | [命令入口](../avatarrt/__main__.py) · [配置校验](../avatarrt/settings.py) · [RTX 启动器](../scripts/rtx3060.py) |
+| HTTP、WebSocket 和运行状态 | [路由与连接生命周期](../avatarrt/gateway.py) · [命令分发](../avatarrt/protocol.py) · [指标](../avatarrt/metrics.py) |
+| 语音与中断 | [收音与转写](../avatarrt/voice_input.py) · [轮次与媒体](../avatarrt/session.py) · [可替换的适配器接口](../avatarrt/adapters/contracts.py) |
+| 本机推理 | [对话](../avatarrt/adapters/dialogue/) · [语音合成](../avatarrt/adapters/tts/) · [人物模型](../avatarrt/adapters/avatar/) · [工作线程](../avatarrt/adapters/worker.py) |
+| 浏览器 | [通话页](../avatarrt/web/app.js) · [设备](../avatarrt/web/microphone.js) · [音频时钟](../avatarrt/web/playback-schedule.js) · [录制](../avatarrt/web/recording.js) |
+| 联调与验证 | [协议与探针](protocol.md) · [示例](../examples/) · [自动测试](../tests/) |
 
-- ASR 接收完整语段并返回转写，VAD 接收 16 kHz 音频帧并返回说话状态和已完成的语段。启动入口分别装配识别器和 VAD 工厂，每次开启收音时创建独立的 VAD 实例。替换其中一个只需实现对应接口并在启动入口装配。[模型接口](../avatarrt/adapters/contracts.py)
-- 对话适配器逐段返回文本，语音适配器产出 22,050 Hz 单声道 16 位小端 PCM。会话按句请求人物画面，把每帧 JPEG 与相同时间段的 PCM 成对交付。
-- [会话核心](../avatarrt/session.py) 为每个连接维护活动轮次，在取消后拒收迟到的推理结果，并在播放确认后保存最近八轮问答。关闭会话时会主动关闭支持 `aclose()` 的迭代器，最多等待一秒。异步适配器负责响应取消并释放本轮资源。
-- 服务入口组装适配器，通过 WebSocket 传递问题、控制指令和媒体。流式对话适配器管理生成请求、句段交付和取消。[服务入口](../avatarrt/__main__.py) · [流式对话适配器](../avatarrt/adapters/dialogue/http_dialogue.py)
-- [浏览器播放](../avatarrt/web/app.js) 用 Web Audio 调度 PCM，并按同一播放时钟绘制对应画面。通用启动默认积累 320 毫秒（3060 部署脚本选择 160 毫秒）已解码的音画再起播。浏览器可用 `buffer_ms` 选择 80、160 或 320 毫秒。同一轮断供后，浏览器优先积累双倍缓冲，最多 320 毫秒。从已安排音频的末尾算起，若等待时间已达到该目标且已解码音画达到初始缓冲量，就用现有音画恢复播放。轮次结束或打断时恢复初值，轮末剩余的短音频可以播完。音频输出推进时浏览器回报播放位置，后台标签页暂停绘制时也能继续播报，会话最多预送一秒音画。待机时浏览器缓存原片帧，按 25 fps 正放、倒放，等待回复时继续循环。首个说话帧根据待机位置和已用生成时间估算。浏览器用约 100 毫秒淡化切换时的姿态差异。播毕或打断后从实际显示的位置继续待机，打断时立即停止旧音并清空旧轮缓冲。
+安装包只提供网关、网页与适配器源码。本机推理服务的环境、权重、原片、缓存和运行日志均留在仓库外。服务模块可以通过 `python -m avatarrt.adapters.tts.<模型>.worker` 和 `python -m avatarrt.adapters.avatar.<模型>.worker` 启动，既有的 `<模型>_worker` 命令继续兼容。
+
+## 一次通话
+
+1. 浏览器先加载服务状态和一张人物预览。麦克风授权成功后才发起 WebSocket 连接，网关在握手时占用一个名额，并向内置人物服务申请当前人物。并发通话共用已加载的人物，各自维护音色、收音状态、历史、媒体偏移与取消任务。切换人物前须释放其他通话。第三方驱动可以只实现下方的待机图与渲染接口。
+2. 开麦会建立独立的语音活动检测器。自由对话根据停顿断句，按住说话在首次检测到人声后等待松手提交整段。网关为每次转写发放一次性引用，浏览器只提交当前引用。收音过程中，客户端可请求网关定期确认已收到的包数。提前识别只在正式分句和预识别的波形逐样本相同时复用结果。
+3. 收到新语音或手动打断时，会话使旧轮失效并关闭上游迭代器，浏览器停止已安排的声音、丢弃迟到画面。只有收到 `played` 才保存本轮问答，最多保留八轮，断开后清空。连接退出时最多等一秒回收轮次，适配器应在取消时主动停止推理。运行中的原生内核可能要到下个可取消点才返回。
+4. 每帧画面携带相同时间段的 PCM。客户端以 Web Audio 输出时间确定绘制时机，发送已播放的音频采样偏移。服务端最多提前发送一秒，积压后等不到进度会终止本轮。浏览器缓冲可选 80、160、320 毫秒。断供后会扩大当前轮的恢复缓冲，最多 320 毫秒。
+5. 人物服务始终返回 JPEG。可选的 [VP8 编码器](../avatarrt/vp8.py) 在网关按轮创建，使用与会话上限相同大小的独立线程池，第一帧为关键帧，浏览器支持 WebCodecs 时才使用。待机时用原片帧循环，恢复说话按当前相位接续。
 
 ## 人物驱动服务接口
 
@@ -55,11 +55,17 @@ docs/               功能用法与模型接入文档
 
 ## 对话与语音合成服务
 
-对话服务使用聊天补全接口，接收当前问题和已经播完的问答历史，返回 SSE 增量文本。AvatarRT 按可朗读的句段请求合成服务。通过 `--llm-url` 和 `--tts-url` 配置服务地址。 [对话客户端](../avatarrt/adapters/dialogue/http_dialogue.py) · [合成客户端](../avatarrt/adapters/tts/http_speech.py)
+[对话客户端](../avatarrt/adapters/dialogue/http_dialogue.py)向 `--llm-url` 提交聊天补全请求，包含角色、当前语音转写和最多八轮播完的历史。请求按紧凑 UTF-8 JSON 编码，超过 64 KiB 时仅在该次请求中依次移除最旧的完整问答对。服务以 `text/event-stream` 返回 `choices[0].delta.content` 增量。以 `finish_reason="stop"` 或 `[DONE]` 正常结束。明确返回 `length`、过滤或其他未完成原因时终止本轮，即使已播放部分片段也不写入历史。仅返回 `[DONE]` 的服务应自行检查输出是否完整。
+
+请求的生成上限为 160 token。兼容服务可能忽略该值，因此网关另设整轮上限。回答最多 2,048 个 Unicode 码点，解压后的 SSE 流最多 1 MiB、2,048 行（含心跳及空行），单事件的数据行合计最多 128 KiB。超限时结束本轮，未播完的回答不会进入历史。
+
+[合成客户端](../avatarrt/adapters/tts/http_speech.py)向 `--tts-url` 按可朗读的句段发送请求。合成开始后收到的单独句末标点不会触发额外合成。对话服务应直接生成适合朗读的短句。
 
 ### 流式语音合成
 
 `--tts-format wav` 保留整句 WAV 接口。`--tts-format pcm` 在同一合成地址请求 `"stream": true` 和 `"response_format": "pcm"`。服务以 `application/octet-stream` 返回连续的单声道有符号 PCM16LE，并在 `X-PCM-Rate` 响应头中给出原采样率。HTTP 块边界可以落在样本中间。适配器拼齐样本并连续重采样到 22,050 Hz，仅在正常结束时排空转换器。中途断连或奇数字节结尾会使本轮失败。只返回 WAV 的服务不需要修改。
+
+`--tts-format pcm-24k` 用于只接受 `model`、`input`、`voice`、`response_format` 的兼容服务。返回单声道 24 kHz PCM16LE，可省略采样率头。服务端错误、断连或不完整的样本会终止本轮。具体配置见[更换模型与服务](module-swaps.md)。
 
 ## 验证
 

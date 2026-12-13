@@ -49,7 +49,27 @@ class FeaturesTests(TestCase):
                 self.assertGreater(len(batches), 4//startup)
                 self.assertEqual(set(batches[4//startup:]), {4})
 
+    def test_adaptive_batch_waits_for_the_opening_and_three_complete_windows(self):
+        state = PhraseFeatures(adaptive=True)
+        state.size = MEDIA_FRAME_BYTES * 24
+        # At frame 0 the first three mel windows are complete. Hold for the fourth.
+        state.audio = np.zeros((6 + 15) * 200 + 400)
+        self.assertIsNone(state.next_batch(4, False, 4))
+        state.frame = 12
+        end = (44 + 15) * 200 + 400  # Frame 14's final centred FFT.
+        state.audio = np.zeros(end - 1)
+        self.assertIsNone(state.next_batch(4, False, 4))
+        state.audio = np.zeros(end)
+        self.assertEqual(state.next_batch(4, False, 4), (3, end))
+        state.audio = np.zeros(end + 800)
+        self.assertEqual(state.next_batch(4, False, 4), (4, end + 800))
+
     def test_irregular_blocks_match_complete_phrase_windows(self):
+        for adaptive in (False, True):
+            with self.subTest(adaptive=adaptive):
+                self.check_phrase_windows(adaptive)
+
+    def check_phrase_windows(self, adaptive):
         rng = np.random.default_rng(313)
         # A centred STFT with the model's actual FFT/hop and pre-emphasis.
         def spectrum(x):
@@ -61,7 +81,8 @@ class FeaturesTests(TestCase):
             ref = soxr.resample(raw.astype(np.float32)/32768, RATE, 16000)
             mel = spectrum(np.pad(ref, (0, 3200)))
             generated = []
-            def batch(local, start, first, count, mel_start):
+
+            def batch(local, start, first, count, mel_start, *, mel=mel, generated=generated):
                 self.assertEqual(start, 19)
                 for i in range(first, first+count):
                     self.assertEqual(i, len(generated))
@@ -71,7 +92,7 @@ class FeaturesTests(TestCase):
                     generated.append(i)
                 return []
             renderer = Mock(melspectrogram=spectrum, batch=batch)
-            state = PhraseFeatures()
+            state = PhraseFeatures(adaptive=adaptive)
             for i in range(0, size, 467):
                 state.push(raw[i:i+467].tobytes(), False)
                 list(state.batches(renderer, 19, 4, False, first_batch=1))

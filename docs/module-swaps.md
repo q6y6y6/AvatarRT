@@ -1,14 +1,26 @@
 # 更换模型或服务
 
-先按[部署指南](../README.md#部署)启动框架。在原框架启动命令中修改对应参数，然后重启框架和浏览器会话。单独启动的模型服务可以在不同端口并行准备。
+以下参数用于[独立网关](installation.md#连接已有服务)。可先在不同端口启动替换服务，检查就绪状态，再更改网关参数、重启并重新连接浏览器。使用 RTX 3060 启动脚本时，请按[配置变量表](deployment/linux-rtx3060.md#使用配置文件)选择内置后端。更换 ASR、VAD 或外部模型端点需单独启动网关。
 
 | 模块 | 如何指定 |
 | --- | --- |
-| 语音识别（ASR） | `--asr sensevoice` 或 `--asr paraformer`，同时用 `--asr-model-dir` 指向包含 `model.int8.onnx` 和 `tokens.txt` 的目录。SenseVoice Small 是默认的多语种模型。Paraformer 是另一种识别模型，可使用[中文小模型](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2)。 |
+| 语音识别（ASR） | `--asr sensevoice` 或 `--asr paraformer`，同时用 `--asr-model-dir` 指向包含 `model.int8.onnx` 和 `tokens.txt` 的目录。默认的 SenseVoice Small 按中文识别，默认对话和合成也面向中文。Paraformer 是另一种识别模型，可使用[中文小模型](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2)。 |
 | 语音活动检测（VAD） | `--vad silero` 或 `--vad ten`，用 `--vad-model` 指向相应权重。它负责判断开口和结束，框架通过 sherpa-onnx 运行检测和识别模型。[TEN 权重](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/ten-vad.onnx) |
 | 对话生成 | `--llm-url` 指向支持流式聊天补全的地址，`--llm-model` 填写服务提供的模型名。 |
-| 语音合成（TTS） | `--tts-url`、`--tts-model`、`--tts-voice` 指定合成端点、模型和音色。用 `--tts-format` 选择 WAV 或流式 PCM。 |
+| 语音合成（TTS） | `--tts-url`、`--tts-model`、`--tts-voice` 指定合成端点、模型和音色。用 `--tts-format` 选择 `wav`、`pcm` 或 `pcm-24k`。 |
 | 人物驱动 | `--avatar-url` 指向人物服务，`--avatar-input` 选择该服务支持的输入方式。内置模型见[人物后端](avatar-backends.md)。 |
+
+## 连接已有的语音合成服务
+
+在[独立网关启动命令](installation.md#连接已有服务)中按上游格式选择一项。
+
+| 参数 | 适用的语音响应 |
+| --- | --- |
+| `--tts-format wav` | 完整 WAV，单声道、有确定长度的 PCM16。适用于现有 VITS 和本地整句服务。 |
+| `--tts-format pcm` | 内置 Qwen3-TTS 流式协议。连续 PCM16LE，原采样率由响应头 `X-PCM-Rate` 指明。 |
+| `--tts-format pcm-24k` | [Speech API 格式](https://developers.openai.com/api/docs/guides/text-to-speech)的兼容端点。只发送 `input`、`model`、`voice` 和 `response_format=pcm`。服务应直接返回 24 kHz 单声道 PCM16LE，无文件头，类型为 `audio/pcm` 或 `application/octet-stream`。 |
+
+需要授权时用[凭据文件](operations.md#外部模型凭据)。如服务支持多种预设音色，在启动参数中添加 `--tts-speakers` 后跟允许的音色名。网关为每个句段提交生成的回答，部署者应向用户说明语音由 AI 合成，以及哪些数据会传到外部服务。格式兼容不保证某一提供商的模型或端点一直可用。
 
 ## 使用 VITS 合成中文语音
 

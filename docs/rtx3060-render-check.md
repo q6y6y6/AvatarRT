@@ -1,5 +1,7 @@
 # RTX 3060 人物渲染复测
 
+> 这是一份早期版本的试验记录，保留当时的配置和结论。当前版本的测试口径、运行建议和限制见 [3060 性能报告](performance.md)。
+
 Wav2Lip 的端到端首音、MuseTalk 及 Ditto 的 20 秒长句绘制间隔见[实时交互复测](interactive-latency-3060.md)。
 
 

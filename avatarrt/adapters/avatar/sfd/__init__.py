@@ -20,7 +20,7 @@ class SFDDetector:
         for level, (classes, locations) in enumerate(zip(outputs[::2], outputs[1::2], strict=True)):
             scores = classes.softmax(dim=1)[:, 1]
             stride = 2 ** (level + 2)
-            for _, row, col in zip(*np.where(scores > 0.05)):
+            for _, row, col in zip(*np.where(scores > 0.05), strict=True):
                 anchors = torch.tensor([[[(col + 0.5) * stride, (row + 0.5) * stride,
                                           4 * stride, 4 * stride]]])
                 offsets = locations[:, :, row, col].unsqueeze(1)

@@ -9,7 +9,7 @@ import numpy as np
 import soxr
 import torch
 
-from ...contracts import AVATAR_FPS, MEDIA_FRAME_BYTES, RATE
+from ...contracts import AVATAR_FPS, MEDIA_FRAME_BYTES, RATE, InvalidMedia
 from ..frames import encode_jpeg, source_index
 from ..portrait import fingerprint, prepare_cache
 from ._vendor.core.atomic_components.audio2motion import Audio2Motion
@@ -74,9 +74,14 @@ class Ditto:
         phrase = self.open(0)
         list(phrase.push(bytes(2), True))
 
+    def portrait_directory(self, video):
+        return self.cache / ("portrait-" + fingerprint(self.version, [video])[:24])
+
+    def load_portrait(self, video):
+        return self.read_portrait(self.portrait_directory(video))
+
     def prepare_portrait(self, video, *, rebuild=False, progress=None):
-        avatar_id = "portrait-" + fingerprint(self.version, [video])[:24]
-        directory = self.cache / avatar_id
+        directory = self.portrait_directory(video)
         with prepare_cache(directory, rebuild) as staging:
             if staging is not None:
                 from ._vendor.core.atomic_components.avatar_registrar import AvatarRegistrar, smooth_x_s_info_lst
@@ -94,7 +99,7 @@ class Ditto:
                         count += 1
                         boxes, _ = registrar.source2info.insightface_det(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
                         if len(boxes) != 1:
-                            raise ValueError(f"第 {count} 帧需要一张正脸，检测到 {len(boxes)} 张")
+                            raise InvalidMedia(f"第 {count} 帧需要一张正脸，检测到 {len(boxes)} 张")
                         if progress:
                             progress("检测人脸", count, int(capture.get(cv2.CAP_PROP_FRAME_COUNT)))
                     if not count:
@@ -115,12 +120,16 @@ class Ditto:
                 with (prepared / "portrait.pkl").open("wb") as output:
                     pickle.dump(info, output, protocol=pickle.HIGHEST_PROTOCOL)
                 prepared.rename(directory)
+        return self.read_portrait(directory)
+
+    @staticmethod
+    def read_portrait(directory):
         with (directory / "portrait.pkl").open("rb") as saved:
             info = pickle.load(saved)
         idle = [encode_jpeg(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)) for rgb in info["img_rgb_lst"]]
         if not idle:
             raise ValueError("人物缓存没有待机帧")
-        return avatar_id, info, idle
+        return directory.name, info, idle
 
     def apply_portrait(self, portrait):
         self.avatar_id, self.portrait, self.idle = portrait

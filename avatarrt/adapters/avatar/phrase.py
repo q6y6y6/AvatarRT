@@ -1,5 +1,5 @@
 """Pair phrase PCM with renderer frames, including legacy complete-phrase renderers."""
-from ..contracts import MEDIA_FRAME_BYTES, closing_stream
+from ..contracts import MEDIA_FRAME_BYTES, InvalidMedia, closing_stream
 
 
 async def render_phrase(avatar, samples, phase):
@@ -18,8 +18,8 @@ async def render_phrase(avatar, samples, phase):
         async for jpeg in frames:
             pcm = audio[sent:sent + MEDIA_FRAME_BYTES]
             if not pcm:
-                raise ValueError("人物驱动返回了多余画面")
+                raise InvalidMedia("人物驱动返回了多余画面")
             sent += len(pcm)
             yield pcm, jpeg
     if sent != len(audio):
-        raise ValueError("人物驱动画面提前结束")
+        raise InvalidMedia("人物驱动画面提前结束")

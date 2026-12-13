@@ -1,5 +1,6 @@
 """Convolution layers matching the names stored in the Wav2Lip256 checkpoint."""
 from torch import nn
+from torch.nn.utils import fuse_conv_bn_eval
 
 
 class Conv2d(nn.Module):
@@ -27,3 +28,11 @@ class Conv2dTranspose(nn.Module):
 
     def forward(self, inputs):
         return self.act(self.conv_block(inputs))
+
+
+def fuse_batch_norm(model):
+    """Fold trained batch statistics into Wav2Lip256 convolutions for inference."""
+    for layer in model.modules():
+        if isinstance(layer, (Conv2d, Conv2dTranspose)):
+            conv, norm = layer.conv_block
+            layer.conv_block = fuse_conv_bn_eval(conv, norm, transpose=isinstance(layer, Conv2dTranspose))

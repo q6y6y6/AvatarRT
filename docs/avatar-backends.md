@@ -12,7 +12,7 @@
 
 ## MuseTalk 1.5
 
-在独立环境中安装 MuseTalk 所需的软件包。
+在独立环境中安装 MuseTalk 所需的软件包。默认采用 `stable` 配置。3060 单卡上如需长时间通话，建议先配置下面的 TensorRT 解码和实时模式，再按[同机实测](performance.md)验证连续播放。
 
 ```sh
 python3.12 -m venv musetalk-env
@@ -39,7 +39,7 @@ repo/scripts/rtx3060 status
 
 ### 在本机加速四帧 VAE 解码
 
-停止服务后，在当前显卡上构建一次 FP16 解码引擎。以 CUDA 12 的 RTX 3060 为例：
+停止服务后，在当前显卡上构建一次 FP16 解码引擎。下面使用 CUDA 12 和 RTX 3060。安装 TensorRT 时除了 PyPI，还需要访问 [NVIDIA 的 wheel 仓库](https://pypi.nvidia.com/tensorrt-cu12-libs/)或提前下载离线库。命名实例如 `studio`，请将 `--cache` 路径改为 `../instances/studio/cache/musetalk/engines`。
 
 ```sh
 repo/scripts/rtx3060 stop
@@ -53,7 +53,20 @@ AVATARRT_AVATAR_BACKEND=musetalk repo/scripts/rtx3060 start
 curl -fsS http://127.0.0.1:19383/health
 ```
 
-健康信息中的 `vae_decoder` 显示 `tensorrt` 时，四帧批次由引擎解码，一到三帧的尾段由 PyTorch 解码。引擎按 VAE 权重、配置、GPU 和 TensorRT 版本匹配。要切回 PyTorch，停服后将构建命令打印的 `.engine` 文件移出缓存目录，再启动服务。
+健康信息中的 `vae_decoder` 显示 `tensorrt` 时，四帧批次由引擎解码，默认配置下一到三帧的尾段由 PyTorch 解码。引擎按 VAE 权重、配置、GPU 和 TensorRT 版本匹配。要切回 PyTorch，停服后将构建命令打印的 `.engine` 文件移出缓存目录，再启动服务。
+
+### 实时模式
+
+`AVATARRT_PLAYBACK_PROFILE=realtime` 为 MuseTalk 预热并捕获 Whisper 和 UNet 的 CUDA 图，直接启动人物服务时使用 `--cuda-graph`。一到三帧的尾段补齐到四帧批量，解码后只发送有效帧。可与前述 VAE 引擎一起使用。选择 CPU 合成可以给人物渲染留出更多 GPU 时间。
+
+```sh
+repo/scripts/rtx3060 stop
+AVATARRT_AVATAR_BACKEND=musetalk AVATARRT_TTS_BACKEND=vits \
+  AVATARRT_PLAYBACK_PROFILE=realtime repo/scripts/rtx3060 start
+curl -fsS http://127.0.0.1:19383/health
+```
+
+先准备 [VITS 权重](deployment/linux-rtx3060.md#可选的-cpu-中文合成)。检查 `cuda_graph` 为 `true`、`vae_decoder` 为 `tensorrt`。长回答出现断点时可以打开 [320 ms 缓冲的通话页](http://127.0.0.1:19380/?buffer_ms=320) 再测一次。
 
 ## Ditto
 
@@ -65,8 +78,11 @@ ditto-env/bin/python -m pip install torch==2.9.1 \
   --index-url https://download.pytorch.org/whl/cu126
 ditto-env/bin/python -m pip install 'tensorrt-cu12==10.13.3.9' cuda-python \
   onnx==1.19.1 onnxruntime-gpu==1.19.2 mediapipe==0.10.21 \
+  numpy==1.26.4 jax==0.7.1 opencv-contrib-python==4.10.0.84 \
   filetype imageio imageio-ffmpeg scikit-image einops 'scipy==1.15.0' aiohttp soxr
 ```
+
+该环境按 MediaPipe 的要求使用 NumPy 1.x，不要与其他环境的 OpenCV 混装。可运行 `ditto-env/bin/python -c 'import cv2, mediapipe, tensorrt'`，按错误提示补齐系统运行库。
 
 从 [Ditto 模型页](https://huggingface.co/digital-avatar/ditto-talkinghead)下载以下文件，保留子目录。使用来源可信的配置和权重。
 

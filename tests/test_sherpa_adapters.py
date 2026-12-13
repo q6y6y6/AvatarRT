@@ -12,6 +12,7 @@ import numpy as np
 from aiohttp.test_utils import TestClient, TestServer
 
 from avatarrt.__main__ import RECOGNIZERS
+from avatarrt.adapters.asr.sherpa import SherpaRecognizer
 from avatarrt.adapters.tts.vits.worker import MODEL, create_app
 from avatarrt.adapters.vad.sherpa import SherpaVAD
 
@@ -40,6 +41,78 @@ class RecognizerTests(unittest.IsolatedAsyncioTestCase):
                     finally:
                         recognizer.close()
 
+    def queued_recognizer(self, *, fail_first=False):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        for name in ("model.int8.onnx", "tokens.txt"):
+            (root / name).touch()
+        recognizer = SherpaRecognizer(root, Mock())
+        self.addCleanup(recognizer.close)
+        started, resume = Event(), Event()
+        self.addCleanup(resume.set)
+
+        def decode(samples):
+            if samples[0] == 1:
+                started.set()
+                if not resume.wait(3):
+                    raise TimeoutError
+                if fail_first:
+                    raise RuntimeError("已取消的识别失败")
+            return str(int(samples[0]))
+
+        recognizer._decode = Mock(side_effect=decode)
+        return recognizer, started, resume
+
+    async def test_cancelled_requests_leave_no_audio_behind_a_running_decode(self):
+        recognizer, started, resume = self.queued_recognizer(fail_first=True)
+        with patch.object(recognizer._executor, "submit", wraps=recognizer._executor.submit) as submit:
+            first = asyncio.create_task(recognizer.transcribe(np.ones(512)))
+            self.assertTrue(await asyncio.to_thread(started.wait, 1))
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            for i in range(2, 12):
+                request = asyncio.create_task(recognizer.transcribe(np.full(512, i)))
+                await asyncio.sleep(0)
+                request.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await request
+            last = asyncio.create_task(recognizer.transcribe(np.full(512, 12)))
+            await asyncio.sleep(0)
+            self.assertEqual(submit.call_count, 1)
+            resume.set()
+            self.assertEqual(await asyncio.wait_for(last, 1), "12")
+            self.assertEqual(submit.call_count, 2)
+
+    async def test_cancelling_a_waiter_keeps_the_running_result_and_order_across_loops(self):
+        recognizer, started, resume = self.queued_recognizer()
+        first = asyncio.create_task(asyncio.to_thread(asyncio.run, recognizer.transcribe(np.ones(512))))
+        self.assertTrue(await asyncio.to_thread(started.wait, 1))
+        pending = [asyncio.create_task(recognizer.transcribe(np.full(512, i))) for i in (2, 3, 4)]
+        await asyncio.sleep(0)
+        pending[1].cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await pending[1]
+        resume.set()
+        async with asyncio.timeout(2):
+            self.assertEqual(await asyncio.gather(first, pending[0], pending[2]), ["1", "2", "4"])
+        self.assertEqual([call.args[0][0] for call in recognizer._decode.call_args_list], [1, 2, 4])
+
+    async def test_shutdown_cancels_waiters_without_waiting_for_native_decode(self):
+        recognizer, started, resume = self.queued_recognizer()
+        first = asyncio.create_task(recognizer.transcribe(np.ones(512)))
+        self.assertTrue(await asyncio.to_thread(started.wait, 1))
+        waiting = asyncio.create_task(recognizer.transcribe(np.zeros(512)))
+        await asyncio.sleep(0)
+        recognizer.close()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(waiting, 1)
+        with self.assertRaises(RuntimeError):
+            await recognizer.transcribe(np.zeros(512))
+        resume.set()
+        self.assertEqual(await asyncio.wait_for(first, 1), "1")
+
 
 class WindowTests(unittest.TestCase):
     def test_detector_receives_its_native_window_in_order(self):
@@ -51,6 +124,7 @@ class WindowTests(unittest.TestCase):
                 detector.is_speech_detected.return_value = True
                 detector.empty.side_effect = [False, True]
                 detector.front.samples = [0.25]
+                detector.front.start = 0
                 speaking, segments = vad.accept(frame)
                 config = factory.call_args.args[0]
                 settings = getattr(config, f"{name}_vad")
@@ -62,6 +136,47 @@ class WindowTests(unittest.TestCase):
                 np.testing.assert_array_equal(segments, [[0.25]])
                 detector.pop.assert_called_once()
 
+    def test_shortened_native_endpoint_does_not_confirm_full_silence(self):
+        with patch("sherpa_onnx.VoiceActivityDetector") as factory:
+            vad = SherpaVAD(Path("vad.onnx"))
+            detector = factory.return_value
+            detector.is_speech_detected.return_value = False
+            detector.empty.return_value = True
+            frame = np.zeros(512, dtype=np.float32)
+            for i, (quiet, credit) in enumerate(((1600, -1600), (8800, 8800)), 1):
+                for _ in range(19):
+                    vad.accept(frame)
+                detector.front.start = (i - 1) * 20 * 512
+                detector.front.samples = [0.25] * (20 * 512 - quiet)
+                detector.empty.side_effect = [False, True]
+                vad.accept(frame)
+                self.assertEqual(vad.recovery_silence_samples, credit)
+                detector.empty.side_effect = None
+            vad.accept(frame)
+            self.assertIsNone(vad.recovery_silence_samples)
+
+    def test_continuous_speech_resets_native_buffers_but_completed_segments_do_not(self):
+        primary, shadow = Mock(), Mock()
+        primary.is_speech_detected.return_value = True
+        primary.empty.side_effect = [True, True, False, True, True, True, True, True]
+        primary.front.start = 0
+        primary.front.samples = [0.25]
+        shadow.empty.return_value = True
+        frame = np.zeros(512, dtype=np.float32)
+        with patch("sherpa_onnx.VoiceActivityDetector", side_effect=[primary, shadow]), \
+                patch("avatarrt.adapters.vad.sherpa.MAX_ACTIVE_SAMPLES", 3 * len(frame)):
+            vad = SherpaVAD("vad.onnx", early_asr=True)
+            for i in range(5):
+                vad.accept(frame + i)
+            primary.reset.assert_not_called()
+            self.assertEqual(vad.accept(frame + 5), (True, []))
+            for detector in (primary, shadow):
+                detector.reset.assert_called_once_with()
+                replay = [call.args[0] for call in detector.accept_waveform.call_args_list[-3:]]
+                np.testing.assert_array_equal(replay, [frame + 3, frame + 4, frame + 5])
+            self.assertEqual(vad.recovery_silence_samples, -3200)
+            self.assertIsNone(vad.early_samples)
+
 
 class VitsTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -70,6 +185,12 @@ class VitsTests(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.request = dict(model=MODEL, input="测试", voice="66")
+
+    async def test_health_exposes_loaded_vits_without_synthesis(self):
+        async with self.client.get("/health") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.json(), {"ready": True, "model": MODEL, "device": "cpu"})
+        self.model.generate.assert_not_called()
 
     async def test_speaker_and_native_wav(self):
         self.model.generate.return_value = SimpleNamespace(samples=[-1, 0, 1], sample_rate=8000)

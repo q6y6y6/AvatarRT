@@ -3,6 +3,8 @@ from .sherpa import SherpaRecognizer
 
 
 class SenseVoice(SherpaRecognizer):
+    supports_early_asr = True
+
     def __init__(self, directory):
         from sherpa_onnx import OfflineRecognizer
 

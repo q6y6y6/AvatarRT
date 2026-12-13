@@ -2,7 +2,15 @@
 Thumbs.db
 .env
 .env.*
+*.env
+!examples/rtx3060.env
 !.env.example
 
 .venv/
+.venv-rtc/
 __pycache__/
+
+/build/
+/dist/
+*.egg-info/
+.ruff_cache/

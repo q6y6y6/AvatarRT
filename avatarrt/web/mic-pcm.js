@@ -33,6 +33,18 @@ class MicrophonePCM extends AudioWorkletProcessor {
     this.phase = 0;
     this.echo = new EchoFilter(OUTPUT_RATE);
     this.allocateFrame();
+    this.port.onmessage = ({data}) => {
+      if (data === "flush" && !this.stopped) this.flush();
+      if (data === "stop" || data === "flush") this.stopped = true;
+    };
+  }
+
+  flush() {
+    // The input track has stopped. Push silence through both filters and zero-pad the final packet.
+    const tail = this.taps + Math.ceil(EchoFilter.latencySamples * sampleRate / OUTPUT_RATE);
+    this.process([[new Float32Array(tail)], []]);
+    if (this.length) this.port.postMessage(this.frame.buffer, [this.frame.buffer]);
+    this.port.postMessage("flushed");
   }
 
   allocateFrame() {
@@ -41,6 +53,7 @@ class MicrophonePCM extends AudioWorkletProcessor {
   }
 
   process(inputs) {
+    if (this.stopped) return false;
     const input = inputs[0][0];
     if (!input) return true;
     const playback = inputs[1][0];

@@ -2,19 +2,17 @@
 import asyncio
 import base64
 import json
-from concurrent.futures import ThreadPoolExecutor
 
 from aiohttp import web
 
 from ..contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, MEDIA_FRAME_BYTES
+from ..worker import inference_thread, stream_io
 
 
-def create_app(engine):
-    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=engine.name)
+def create_app(engine, *, warmup=None):
+    app = web.Application(client_max_size=MAX_AVATAR_AUDIO_BYTES + 1)
+    executor = inference_thread(app, engine.name, warmup)
     lock = asyncio.Lock()
-
-    async def run(fn, *args):
-        return await asyncio.get_running_loop().run_in_executor(executor, fn, *args)
 
     def integer(request, name):
         try:
@@ -23,7 +21,7 @@ def create_app(engine):
                 raise ValueError
             return value
         except ValueError:
-            raise web.HTTPBadRequest(text=name)
+            raise web.HTTPBadRequest(text=name) from None
 
     async def idle(request):
         index = integer(request, "frame")
@@ -49,16 +47,17 @@ def create_app(engine):
                 raise web.HTTPBadRequest(text="invalid PCM")
             response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
 
+        loop = asyncio.get_running_loop()
         async with lock:
-            opening = asyncio.get_running_loop().run_in_executor(executor, engine.open, start)
+            opening = loop.run_in_executor(executor, engine.open, start)
             try:
                 phrase = await asyncio.shield(opening)
-                await response.prepare(request)
+                await stream_io(request, response.prepare(request))
                 size = index = 0
                 while True:
                     final = True
                     if stream:
-                        msg = await response.receive()
+                        msg = await stream_io(request, response.receive(), receiving=True)
                         final = msg.type == web.WSMsgType.TEXT and msg.data == "end"
                         if final:
                             pcm = b""
@@ -70,35 +69,31 @@ def create_app(engine):
                     if (not size or size > MAX_AVATAR_AUDIO_BYTES or len(pcm) % 2
                             or (stream and len(pcm) > 4 * MEDIA_FRAME_BYTES)):
                         if stream:
-                            await response.close(code=1008, message=b"invalid PCM")
+                            await stream_io(request, response.close(code=1008, message=b"invalid PCM"))
                             break
                         raise web.HTTPBadRequest(text="invalid PCM")
                     frames = phrase.push(pcm, final)
-                    while (frame := await run(next, frames, None)) is not None:
+                    while (frame := await loop.run_in_executor(executor, next, frames, None)) is not None:
                         if stream:
-                            await response.send_bytes(index.to_bytes(4, "big") + frame)
+                            await stream_io(request, response.send_bytes(index.to_bytes(4, "big") + frame))
                         else:
                             event = dict(type="frame", index=index, jpeg=base64.b64encode(frame).decode())
-                            await response.write((json.dumps(event) + "\n").encode())
+                            await stream_io(request, response.write((json.dumps(event) + "\n").encode()))
                         index += 1
                     if stream:
-                        await response.send_str("done" if final else "ready")
+                        await stream_io(request, response.send_str("done" if final else "ready"))
                     if final:
                         if not stream:
-                            await response.write((json.dumps(dict(type="done", frames=index)) + "\n").encode())
+                            event = dict(type="done", frames=index)
+                            await stream_io(request, response.write((json.dumps(event) + "\n").encode()))
                         break
             finally:
                 opened = await opening
-                await run(opened.close)
+                await asyncio.shield(loop.run_in_executor(executor, opened.close))
         return response
 
-    async def close(app):
-        executor.shutdown(wait=True)
-
-    app = web.Application(client_max_size=MAX_AVATAR_AUDIO_BYTES + 1)
     app.router.add_get("/health", health)
     app.router.add_get("/idle.jpg", idle)
     app.router.add_post("/render", render)
     app.router.add_get("/render-stream", render)
-    app.on_cleanup.append(close)
     return app

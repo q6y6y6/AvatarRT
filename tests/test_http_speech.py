@@ -1,16 +1,17 @@
 import asyncio
 import base64
 import json
-import unittest
+import struct
 import wave
 from io import BytesIO
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import numpy as np
 from aiohttp import ClientTimeout, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from avatar_fixture import JPEG, render_avatar
+from voice_fixture import Detector, VoiceGatewayTestCase
 from avatarrt.__main__ import create_app
 from avatarrt.adapters.contracts import RATE
 from avatarrt.adapters.tts.http_speech import wav_to_pcm
@@ -24,8 +25,8 @@ def make_wav(rate=24000, pcm=None):
     return buffer.getvalue()
 
 
-class HTTPSpeechTests(unittest.IsolatedAsyncioTestCase):
-    async def open_browser(self, handler, avatar_handler=render_avatar):
+class HTTPSpeechTests(VoiceGatewayTestCase):
+    async def open_browser(self, handler, avatar_handler=render_avatar, *, tts_format="wav"):
         async def dialogue(request):
             question = (await request.json())["messages"][-1]["content"]
             payload = {"choices": [{"delta": {"content": question}, "finish_reason": "stop"}]}
@@ -39,17 +40,20 @@ class HTTPSpeechTests(unittest.IsolatedAsyncioTestCase):
         server = TestServer(upstream)
         await server.start_server()
         self.addAsyncCleanup(server.close)
-        app = create_app(Mock(), Mock(), llm_url=str(server.make_url("/v1/chat/completions")),
+        recognizer = Mock(transcribe=AsyncMock(return_value="你好"))
+        app = create_app(recognizer, Detector, llm_url=str(server.make_url("/v1/chat/completions")),
                          avatar_url=str(server.make_url("/")),
-                         tts_model="test-model", tts_voice="Serena",
+                         tts_model="test-model", tts_voice="Serena", tts_format=tts_format,
                          tts_url=str(server.make_url("/v1/audio/speech")))
         browser = TestClient(TestServer(app))
         await browser.start_server()
         self.addAsyncCleanup(browser.close)
-        return await browser.ws_connect("/ws")
+        socket = await browser.ws_connect("/ws")
+        await self.start_microphone(socket)
+        return socket
 
-    async def ask(self, socket, turn):
-        await socket.send_json(dict(type="ask", turn=turn, text="你好"))
+    async def ask(self, socket, turn, *, stopped_turn=None):
+        await self.ask_by_voice(socket, turn, "你好", stopped_turn=stopped_turn)
         first = await socket.receive_json(timeout=2)
         self.assertEqual((first["type"], first["turn"]), ("text", turn))
         return first["text"]
@@ -89,6 +93,52 @@ class HTTPSpeechTests(unittest.IsolatedAsyncioTestCase):
         }])
         self.assertEqual(wav_to_pcm(make_wav(RATE)), b"\x00\x20" * 4410)
 
+    async def test_pcm24_speech_uses_only_portable_fields_and_checks_metadata(self):
+        calls = []
+
+        async def speech(request):
+            calls.append(await request.json())
+            headers = {"Content-Type": "audio/pcm"}
+            if len(calls) == 1:
+                headers["X-PCM-Rate"] = "16000"
+            if len(calls) == 2:
+                headers["Content-Type"] = "application/json"
+            response = web.StreamResponse(headers=headers)
+            await response.prepare(request)
+            pcm = b"\x00\x20" * 4800
+            await response.write(pcm[:301])
+            await response.write(pcm[301:])
+            return response
+
+        socket = await self.open_browser(speech, tts_format="pcm-24k")
+        for turn in (1, 2):
+            await self.ask(socket, turn)
+            self.assertEqual((await socket.receive_json(timeout=2))["type"], "error")
+        phrase = await self.ask(socket, 3)
+        await self.assert_playable(socket, 3)
+        self.assertEqual(calls, [dict(input=phrase, model="test-model", voice="Serena", response_format="pcm")] * 3)
+
+    def test_wav_limits_are_enforced_before_decoding(self):
+        within_limit = make_wav(8000, b"\x00\x20" * (60 * 8000))
+        too_long = make_wav(8000, b"\x00\x20" * (60 * 8000 + 1))
+        high_rate = make_wav(192001)
+        self.assertEqual(len(wav_to_pcm(within_limit)), 60 * 2 * RATE)
+        self.assertTrue(wav_to_pcm(make_wav(192000)))
+        with patch.object(wave.Wave_read, "readframes", side_effect=AssertionError("decoding too early")):
+            for audio, cause in ((high_rate, "采样率"), (too_long, "超过"), (make_wav(pcm=b""), "空")):
+                with self.subTest(cause=cause), self.assertRaisesRegex(ValueError, cause):
+                    wav_to_pcm(audio)
+
+    def test_wav_parser_maps_invalid_chunks_and_partial_samples_to_value_error(self):
+        valid = make_wav()
+        oversized_chunk = valid[:12] + b"JUNK" + struct.pack("<I", len(valid)) + valid[20:]
+        for data in (b"", b"not a wave file", valid[:24], oversized_chunk, valid[:-1],
+                     make_wav(pcm=b"odd")):
+            with self.subTest(size=len(data)), self.assertRaises(ValueError):
+                wav_to_pcm(data)
+        with patch("wave.open", side_effect=struct.error("invalid chunk")), self.assertRaises(ValueError):
+            wav_to_pcm(valid)
+
     def test_resample_keeps_audible_tone_and_filters_out_high_frequency(self):
         source_rate = 24000
         seconds = np.arange(source_rate) / source_rate
@@ -124,6 +174,25 @@ class HTTPSpeechTests(unittest.IsolatedAsyncioTestCase):
         await socket.send_json(dict(type="stop", turn=1))
         await asyncio.wait_for(disconnected.wait(), 2)
         await self.ask(socket, 2)
+        await self.assert_playable(socket, 2)
+
+    async def test_speech_onset_interrupts_synthesis_and_allows_next_utterance(self):
+        started, disconnected = asyncio.Event(), asyncio.Event()
+
+        async def speech(request):
+            if started.is_set():
+                return web.Response(body=make_wav(), content_type="audio/wav")
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                disconnected.set()
+
+        socket = await self.open_browser(speech)
+        await self.ask(socket, 1)
+        await asyncio.wait_for(started.wait(), 2)
+        await self.ask(socket, 2, stopped_turn=1)
+        await asyncio.wait_for(disconnected.wait(), 2)
         await self.assert_playable(socket, 2)
 
     async def test_truncated_disconnected_and_timed_out_requests_recover(self):

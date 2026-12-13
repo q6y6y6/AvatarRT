@@ -4,14 +4,15 @@ import base64
 import binascii
 import json
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 
 import aiohttp
 
-from ..contracts import AVATAR_FPS, MAX_JPEG_BYTES, MEDIA_FRAME_BYTES
+from ..contracts import AVATAR_FPS, MAX_JPEG_BYTES, MEDIA_FRAME_BYTES, InvalidMedia, ServiceError
 
 RENDER_TIMEOUT = aiohttp.ClientTimeout(total=120, connect=3, sock_read=15)
 POSTER_TIMEOUT = aiohttp.ClientTimeout(total=3)
+STREAM_CLOSE_TIMEOUT = 0.5
 
 
 def decode_jpeg(value: str) -> bytes:
@@ -54,9 +55,9 @@ class HTTPAvatar:
                 allow_redirects=False, read_bufsize=MAX_JPEG_BYTES * 2,
             ) as response:
                 if response.status != 200:
-                    raise RuntimeError(f"人物驱动服务返回 HTTP {response.status}")
+                    raise ServiceError(f"人物驱动服务返回 HTTP {response.status}")
                 if response.content_type != "application/x-ndjson":
-                    raise RuntimeError("人物驱动服务未返回视频帧流")
+                    raise ServiceError("人物驱动服务未返回视频帧流")
                 expected = 0
                 async for line in response.content:
                     event = json.loads(line)
@@ -68,12 +69,25 @@ class HTTPAvatar:
                     yield decode_jpeg(event["jpeg"])
                     expected += 1
         except TimeoutError as exc:
-            raise RuntimeError("人物驱动服务响应超时，请重试") from exc
+            raise ServiceError("人物驱动服务响应超时，请重试") from exc
         except aiohttp.ClientError as exc:
-            raise RuntimeError("人物驱动服务连接中断或不可用，请重试") from exc
+            raise ServiceError("人物驱动服务连接中断或不可用，请重试") from exc
         except (ValueError, TypeError, KeyError, binascii.Error) as exc:
-            raise RuntimeError("人物驱动服务返回无效视频帧") from exc
-        raise RuntimeError("人物驱动服务提前结束，请重试")
+            raise ServiceError("人物驱动服务返回无效视频帧") from exc
+        raise ServiceError("人物驱动服务提前结束，请重试")
+
+
+async def renderer_io(operation):
+    """Time only renderer I/O, excluding upstream synthesis and browser backpressure."""
+    try:
+        async with asyncio.timeout(RENDER_TIMEOUT.sock_read):
+            return await operation
+    except TimeoutError as exc:
+        raise ServiceError("人物驱动服务响应超时，请重试") from exc
+    except aiohttp.WSServerHandshakeError as exc:
+        raise ServiceError(f"人物驱动流握手失败，HTTP {exc.status}") from exc
+    except (aiohttp.ClientError, ConnectionError) as exc:
+        raise ServiceError("人物驱动服务连接中断或不可用，请重试") from exc
 
 
 async def send_audio(ws, first, blocks):
@@ -81,7 +95,7 @@ async def send_audio(ws, first, blocks):
     while block is not None:
         for pos in range(0, len(block), 4 * MEDIA_FRAME_BYTES):
             part = block[pos:pos + 4 * MEDIA_FRAME_BYTES]
-            await ws.send_bytes(part)
+            await renderer_io(ws.send_bytes(part))
             yield part
         block = await anext(blocks, None)
 
@@ -109,23 +123,24 @@ class StreamingHTTPAvatar(HTTPAvatar):
         first = await anext(blocks)
         pending = bytearray()
         index = 0
-        async with self.client.ws_connect(
+        ws = await renderer_io(self.client.ws_connect(
             f"{self.url}/render-stream", params={"start_frame": phase()}, max_msg_size=MAX_JPEG_BYTES + 5,
-        ) as ws:
+        ))
+        try:
             async def receive(marker):
                 nonlocal index
                 while True:
-                    msg = await ws.receive(timeout=15)
+                    msg = await renderer_io(ws.receive())
                     if msg.type == aiohttp.WSMsgType.TEXT and msg.data == marker:
                         return
                     if msg.type != aiohttp.WSMsgType.BINARY:
-                        raise ValueError("人物驱动流提前结束或返回无效标记")
+                        raise InvalidMedia("人物驱动流提前结束或返回无效标记")
                     packet = msg.data
                     jpeg = packet[4:]
                     if (int.from_bytes(packet[:4], "big") != index or not pending
                             or (marker != "done" and len(pending) < MEDIA_FRAME_BYTES)
                             or not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9")):
-                        raise ValueError("人物驱动流返回无效画面")
+                        raise InvalidMedia("人物驱动流返回无效画面")
                     pcm = bytes(pending[:MEDIA_FRAME_BYTES])
                     del pending[:len(pcm)]
                     index += 1
@@ -138,8 +153,13 @@ class StreamingHTTPAvatar(HTTPAvatar):
                         pending.extend(part)
                         async for pair in receive("ready"):
                             yield pair
-            await ws.send_str("end")
+            await renderer_io(ws.send_str("end"))
             async for pair in receive("done"):
                 yield pair
             if pending:
-                raise ValueError("人物驱动画面提前结束")
+                raise InvalidMedia("人物驱动画面提前结束")
+        finally:
+            # An unresponsive peer must not keep a cancelled turn alive for the default close timeout.
+            with suppress(TimeoutError):
+                async with asyncio.timeout(STREAM_CLOSE_TIMEOUT):
+                    await ws.close()

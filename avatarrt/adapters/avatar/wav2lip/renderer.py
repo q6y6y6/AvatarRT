@@ -32,7 +32,13 @@ class Wav2LipRenderer:
     melspectrogram = staticmethod(melspectrogram)
 
     def __init__(self, video, weights, detector_weights, directory, variant=256,
-                 device="default", prefetch_face=False, frame_timings=None):
+                 device="default", prefetch_face=False, frame_timings=None, precision="fp32"):
+        if precision not in ("fp32", "fp16"):
+            raise ValueError("精度需要 fp32 或 fp16")
+        if precision == "fp16" and (device != "cuda" or variant != 256):
+            raise ValueError("半精度仅支持 CUDA 上的 Wav2Lip256")
+        self.precision = precision
+        self.dtype = torch.float16 if precision == "fp16" else torch.float32
         if prefetch_face and variant == 96:
             raise ValueError("--prefetch-face 仅支持 Wav2Lip256")
         self.avatar = video.name
@@ -59,11 +65,24 @@ class Wav2LipRenderer:
         self.cache = directory
         self.apply_portrait(self.prepare_portrait(video))
 
-        self.model = model.to(self.device).eval()
+        model.eval()
+        if self.dtype == torch.float16:
+            from .layers import fuse_batch_norm
+
+            # Fold in FP32 before reducing precision, including transposed convolutions.
+            fuse_batch_norm(model)
+            self.model = model.to(self.device, dtype=self.dtype, memory_format=torch.channels_last)
+        else:
+            self.model = model.to(self.device)
+
+    def warmup(self):
         self.batch(self.features(bytes(MEDIA_FRAME_BYTES * BATCH_SIZE)), 0, 0, BATCH_SIZE)
 
+    def portrait_directory(self, video):
+        return self.cache / fingerprint(self.version, [video])
+
     def prepare_portrait(self, video, *, rebuild=False, progress=None):
-        directory = self.cache / fingerprint(self.version, [video])
+        directory = self.portrait_directory(video)
         with prepare_cache(directory, rebuild) as staging:
             if staging is not None:
                 prepared = staging / "frames"
@@ -73,12 +92,19 @@ class Wav2LipRenderer:
                                      count, lambda i: cv2.imread(str(prepared / f"{i}.jpg")), progress)
                 (prepared / "boxes.json").write_text(json.dumps(np.asarray(boxes).tolist()))
                 prepared.rename(directory)
+        return self.read_frames(video.name, directory)
+
+    def load_portrait(self, video):
+        return self.read_frames(video.name, self.portrait_directory(video))
+
+    @staticmethod
+    def read_frames(name, directory):
         boxes = json.loads((directory / "boxes.json").read_text())
         if not boxes or not all((directory / f"{i}.jpg").is_file() for i in range(len(boxes))):
             raise ValueError("人物帧缓存不完整，请重新准备")
         if cv2.imread(str(directory / "0.jpg")) is None:
             raise ValueError("无法读取人物待机帧")
-        return video.name, directory, boxes
+        return name, directory, boxes
 
     def apply_portrait(self, portrait):
         self.avatar, self.directory, self.boxes = portrait
@@ -99,7 +125,7 @@ class Wav2LipRenderer:
         masked = faces.copy()
         masked[:, self.face_size // 2:] = 0
         model_input = np.concatenate((masked, faces), axis=3).transpose(0, 3, 1, 2)
-        return torch.from_numpy(model_input.astype(np.float32) / 255).to(self.device)
+        return torch.from_numpy(model_input.astype(np.float32) / 255).to(self.device, dtype=self.dtype)
 
     def frame_indices(self, start_frame, first, count):
         return [source_index(start_frame + pos, self.frame_count) for pos in range(first, first + count)]
@@ -173,7 +199,7 @@ class Wav2LipRenderer:
         frames = [self.read_frame(index) for index in indices]
         if timing:
             trace["source_read_ns"] = perf_counter_ns()
-        audio = torch.from_numpy(windows[:, None]).to(self.device)
+        audio = torch.from_numpy(windows[:, None]).to(self.device, dtype=self.dtype)
         if timing and self.face_size == 256:
             prediction = self.profile_forward(trace, audio, frames, indices, opening_faces, first, count)
         elif opening_faces is None:

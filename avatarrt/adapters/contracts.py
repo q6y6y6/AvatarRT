@@ -12,10 +12,19 @@ RATE = 22050
 AVATAR_FPS = 25
 MEDIA_FRAME_SAMPLES = RATE // AVATAR_FPS
 MEDIA_FRAME_BYTES = MEDIA_FRAME_SAMPLES * 2
-MAX_AVATAR_AUDIO_BYTES = RATE * 2 * 60
+MAX_PHRASE_SECONDS = 60
+MAX_AVATAR_AUDIO_BYTES = RATE * 2 * MAX_PHRASE_SECONDS
 MAX_JPEG_BYTES = 512 * 1024
 History = tuple[tuple[str, str], ...]
 InputSamples = NDArray[np.float32]
+
+
+class ServiceError(RuntimeError):
+    """An adapter failure with a message safe to show the caller."""
+
+
+class InvalidMedia(ValueError):
+    """A media contract violation, reported without upstream payloads."""
 
 
 class Recognizer(Protocol):

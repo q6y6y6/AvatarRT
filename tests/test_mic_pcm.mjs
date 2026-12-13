@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 let Processor;
-globalThis.AudioWorkletProcessor = class {};
+globalThis.AudioWorkletProcessor = class { port = {}; };
 globalThis.registerProcessor = (_name, type) => { Processor = type; };
 await import("../avatarrt/web/mic-pcm.js");
 
@@ -44,4 +44,72 @@ test("delayed playback is suppressed at the capture rate", async () => {
     }
   }
   assert.ok(outputPower < 0.01 * echoPower);
+});
+
+test("a stopped processor retires even when its audio context is still running", () => {
+  globalThis.sampleRate = 48000;
+  const processor = new Processor();
+  assert.equal(processor.process([[], []]), true);
+  processor.port.onmessage({data: "stop"});
+  assert.equal(processor.process([[], []]), false);
+});
+
+test("the microphone retains a local tone during delayed avatar playback", () => {
+  const rate = 48000;
+  globalThis.sampleRate = rate;
+  const processor = new Processor();
+  const output = [];
+  processor.port = {postMessage(bytes) { output.push(...new Int16Array(bytes)); }};
+  const tone = (frequency, i) => Math.sin(2 * Math.PI * frequency * i / rate);
+  const avatar = i => 0.15 * tone(440, i);
+  const delay = rate * 0.08;
+  for (let start = 0; start < 2 * rate; start += 128) {
+    const playback = new Float32Array(128);
+    const mic = new Float32Array(128);
+    for (let j = 0; j < 128; j++) {
+      const i = start + j;
+      playback[j] = avatar(i);
+      if (i >= delay) mic[j] = 0.45 * avatar(i - delay);
+      if (i >= rate) mic[j] += 0.08 * tone(920, i);
+    }
+    processor.process([[mic], [playback]]);
+  }
+  const lastHalfSecond = output.slice(-8000);
+  function amplitude(frequency) {
+    let sin = 0, cos = 0;
+    for (const [i, sample] of lastHalfSecond.entries()) {
+      const phase = 2 * Math.PI * frequency * i / 16000;
+      sin += sample * Math.sin(phase);
+      cos += sample * Math.cos(phase);
+    }
+    return 2 * Math.hypot(sin, cos) / lastHalfSecond.length / 32768;
+  }
+  assert.ok(Math.abs(amplitude(920) - 0.08) < 0.01, "the local signal must reach the speech detector");
+  assert.ok(amplitude(440) < 0.01, "the delayed speaker signal must be suppressed");
+});
+
+test("a release drains the last syllable in complete PCM frames without new input", () => {
+  for (const rate of [44100, 48000, 96000]) {
+    globalThis.sampleRate = rate;
+    const processor = new Processor();
+    const sent = [];
+    processor.port.postMessage = value => sent.push(value);
+    const input = new Float32Array(rate / 4);
+    for (let i = input.length - Math.floor(rate / 100); i < input.length; i++) {
+      input[i] = 0.3 * Math.sin(2 * Math.PI * 1000 * i / rate);
+    }
+    for (let i = 0; i < input.length; i += 128) processor.process([[input.subarray(i, i + 128)], []]);
+    assert.ok(sent.every(bytes => !new Int16Array(bytes).some(Boolean)));
+    const before = sent.length;
+    processor.port.onmessage({data: "flush"});
+    assert.equal(sent.at(-1), "flushed");
+    const tail = sent.slice(before, -1);
+    assert.ok(tail.length >= 1 && tail.length <= 3);
+    assert.ok(tail.every(bytes => bytes.byteLength === 1024));
+    const samples = tail.flatMap(bytes => [...new Int16Array(bytes)]);
+    assert.ok(samples.filter(sample => Math.abs(sample) > 5000).length > 80);
+    assert.equal(processor.process([[input], []]), false);
+    processor.port.onmessage({data: "flush"});
+    assert.equal(sent.length, before + tail.length + 1);
+  }
 });

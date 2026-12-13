@@ -7,7 +7,7 @@ import shutil
 import cv2
 import numpy as np
 
-from ..contracts import AVATAR_FPS
+from ..contracts import AVATAR_FPS, InvalidMedia
 from .frames import encode_jpeg
 
 
@@ -68,7 +68,7 @@ def detect_faces(detector, count, read_frame, progress=None):
         for frame, candidates in zip(rgb, detector.detect_from_batch(rgb), strict=True):
             candidates = confirmed_faces(detector, frame, candidates)
             if len(candidates) != 1:
-                raise ValueError(f"第 {len(boxes) + 1} 帧需要一张正脸，检测到 {len(candidates)} 张")
+                raise InvalidMedia(f"第 {len(boxes) + 1} 帧需要一张正脸，检测到 {len(candidates)} 张")
             x1, y1, x2, y2 = map(int, candidates[0][:4])
             boxes.append((max(0, x1), max(0, y1), min(width, x2), min(height, y2 + 10)))
     return [np.rint(np.mean(boxes[max(0, i - 2):i + 3], axis=0)).astype(int)

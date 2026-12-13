@@ -12,8 +12,14 @@ HALF_FFT = 400
 MEL_COLUMNS = 16
 
 
+def analysis_end(frame):
+    last_col = frame * 80 // AVATAR_FPS + MEL_COLUMNS - 1
+    return last_col * HOP + HALF_FFT
+
+
 class PhraseFeatures:
-    def __init__(self):
+    def __init__(self, *, adaptive=False):
+        self.adaptive = adaptive
         self.resampler = soxr.ResampleStream(RATE, MODEL_RATE, 1, dtype="float32")
         self.audio = np.empty(0, dtype=np.float32)
         self.origin = 0
@@ -33,13 +39,19 @@ class PhraseFeatures:
         limit = (self.size + MEDIA_FRAME_BYTES - 1) // MEDIA_FRAME_BYTES
         target = first_batch if self.frame < batch_size else batch_size
         count = min(target, limit - self.frame)
-        if count <= 0:
+        if count <= 0 or (not final and count < target):
             return None
-        last_col = (self.frame + count - 1) * 80 // AVATAR_FPS
-        end = (last_col + MEL_COLUMNS - 1) * HOP + HALF_FFT
-        if not final and (count < target or end > self.origin + len(self.audio)):
-            return None
-        return count, end
+        end = analysis_end(self.frame + count - 1)
+        available = self.origin + len(self.audio)
+        if final or end <= available:
+            return count, end
+        # A TTS chunk can end three complete windows into a steady four-frame
+        # batch. Release them without padding or changing the opening batch.
+        if self.adaptive and self.frame >= batch_size and count == 4:
+            end = analysis_end(self.frame + 2)
+            if end <= available:
+                return 3, end
+        return None
 
     def batches(self, renderer, start_frame, batch_size, final, first_batch, trace=None):
         while batch := self.next_batch(batch_size, final, first_batch):

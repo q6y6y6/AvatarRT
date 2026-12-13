@@ -2,6 +2,8 @@ const BLOCK = 512; // 32 ms at the 16 kHz capture output rate.
 const RING_MASK = 65535;
 
 export class EchoFilter {
+  static latencySamples = BLOCK;
+
   constructor(rate) {
     this.rate = rate;
     this.near = new Float32Array(BLOCK);

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>AvatarRT · 实时通话</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="client.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <svg class="logo" aria-hidden="true" viewBox="0 0 36 36"><path d="M3 24 12 8m-2 20L22 6m-3 22 8-15m-1 14 6-9"/></svg>
+      <h1>AvatarRT</h1>
+      <span id="mic" role="status">麦克风关闭</span>
+    </header>
+
+    <section aria-label="数字人通话画面">
+      <video id="remote" playsinline autoplay poster="avatar/idle.jpg"></video>
+      <button id="resume" hidden>恢复播放</button>
+      <p id="line" aria-live="polite"></p>
+    </section>
+
+    <footer>
+      <p id="status" role="status">点击接通并允许使用麦克风</p>
+      <div role="group" aria-label="通话控制">
+        <button id="join">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></svg>接通
+        </button>
+        <button id="interrupt" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/></svg>打断
+        </button>
+        <button id="leave" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 14a15 15 0 0 1 20 0v3h-5l-1-4a16 16 0 0 0-8 0l-1 4H2Z" fill="currentColor"/></svg>挂断
+        </button>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

@@ -7,6 +7,9 @@
 | Wav2Lip256 | Apple Silicon MPS、Linux CUDA | Wav2Lip256 和 S3FD 权重 |
 | MuseTalk 1.5 | Linux CUDA | MuseTalk、VAE、Whisper 和 S3FD 权重 |
 | Ditto | Linux CUDA、TensorRT 10 | Ditto 配置、模型权重和为当前显卡生成的引擎 |
+| [LiveTalking](livetalking.md) | Linux CUDA、TensorRT 10 | 外部 LiveTalking 表情版本、Ditto 引擎、已注册的八种表情素材 |
+
+LiveTalking 直接使用配置选中的表情素材，关闭视频人物库。安装和试用步骤见[按句段控制表情](livetalking.md)。
 
 以下命令从 [Linux RTX 3060 部署工作目录](deployment/linux-rtx3060.md)执行。切换后打开人物库，按当前后端准备要使用的视频。人物原片可以复用，准备状态按后端保存。 [人物库](avatar-library.md)
 

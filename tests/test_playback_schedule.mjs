@@ -63,3 +63,12 @@ test("reset forgets a pending recovery and end flushes a short tail", () => {
   assert.equal(s.reserve(2, 0.04, false), null);
   assert.equal(s.reserve(2, 0.04, true), 2.02);
 });
+
+test("480 ms buffering spans a complete LiveTalking batch and survives a retry", () => {
+  const s = new PlaybackSchedule(480);
+  assert.equal(s.reserve(1, 0.40, false), null);
+  assert.equal(s.reserve(1.4, 0.48, false), 1.42);
+  assert.equal(s.reserve(2, 0.40, false), null);
+  assert.equal(s.target, 0.48);
+  assert.equal(s.reserve(2.1, 0.40, true), 2.12);
+});

@@ -183,6 +183,15 @@ dialog h3 { font-size: 16px; margin-top: 24px; padding-top: 20px; border-top: 1p
 #settings #voice-pause { margin-top: 0; }
 #pause-help { grid-column: 1 / -1; margin-top: 0; }
 #speaker-setting { margin-top: 16px; }
+.expression { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; margin: 12px 0; min-width: 0; }
+.expression legend { font-size: 14px; color: var(--muted); padding: 0 6px; }
+.expression-tags, .expression-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.expression label { display: block; min-width: 0; }
+.expression label:has(input) { margin-top: 10px; }
+.expression input { display: block; width: 100%; padding: 0; margin: 0; accent-color: var(--accent); }
+.expression b { float: right; font-weight: 500; color: var(--accent); font-variant-numeric: tabular-nums; }
+.expression-actions button { padding: 0 6px; }
+#add-expression { color: var(--accent); }
 label[for="playback-volume"] { display: flex; justify-content: space-between; margin-top: 16px; }
 #volume-value { color: var(--accent); font-variant-numeric: tabular-nums; }
 #playback-volume { display: block; width: 100%; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }

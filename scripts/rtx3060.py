@@ -27,6 +27,7 @@ DEFAULTS = {
     "PUBLIC_ORIGIN": None, "SYSTEM_PROMPT_FILE": None, "LIBRARY": "1",
     "TTS_BACKEND": "qwen", "TTS_VOICE": "Serena", "TTS_SPEAKERS": None, "TTS_FORMAT": "pcm",
     "AVATAR_BACKEND": "wav2lip", "AVATAR_INPUT": "stream", "VIDEO_CODEC": "jpeg",
+    "LIVETALKING_AVATAR": "morph_sfhq01f",
     "DITTO_DECODER_BATCH": "10", "PLAYBACK_PROFILE": None, "LATENCY_TRIAL": None,
 }
 
@@ -86,7 +87,7 @@ def plan(cfg, ports, work, speakers):
     models = ROOT / "models"
     asr, vad = models / "sensevoice-small-int8", models / "silero_vad.onnx"
     avatar, avatar_packages, required = avatar_plan(cfg, work, profile)
-    required += [PORTRAIT, asr / "model.int8.onnx", asr / "tokens.txt", vad,
+    required += [asr / "model.int8.onnx", asr / "tokens.txt", vad,
                 models / LLM / "tokenizer.json", models / LLM / "tokenizer_config.json"]
     packages = [([py], "aiohttp numpy soxr torch transformers accelerate safetensors sherpa_onnx"),
                 avatar_packages]
@@ -113,7 +114,9 @@ def plan(cfg, ports, work, speakers):
     if choice(cfg, "VIDEO_CODEC", "jpeg", "vp8") == "vp8":
         packages.append(([py], "av"))
         web.extend(["--video-codec", "vp8"])
-    if choice(cfg, "LIBRARY", "0", "1") == "0":
+    if cfg["AVATAR_BACKEND"] == "livetalking":
+        web.append("--avatar-emotions")
+    if choice(cfg, "LIBRARY", "0", "1") == "0" or cfg["AVATAR_BACKEND"] == "livetalking":
         web.append("--no-library")
     if cfg["SYSTEM_PROMPT_FILE"] is not None:
         path = ROOT / cfg["SYSTEM_PROMPT_FILE"]
@@ -128,7 +131,10 @@ def plan(cfg, ports, work, speakers):
         except ValueError as exc:
             raise ValueError("AVATARRT_PUBLIC_ORIGIN 需要协议、主机名和可选端口") from exc
     if profile != "compatible":
-        web.extend(["--early-clause", "--buffer-ms", "160", "--vad-onset-ms", "150"])
+        # A LiveTalking batch delivers 400 ms in a burst. Wait for part of the
+        # second batch to absorb jitter and phrase boundaries.
+        buffered = cfg["AVATAR_BACKEND"] == "livetalking"
+        web.extend(["--early-clause", "--buffer-ms", "480" if buffered else "160", "--vad-onset-ms", "150"])
     if profile == "realtime":
         if limit == 1:
             web.append("--early-asr")
@@ -152,7 +158,7 @@ def plan(cfg, ports, work, speakers):
 
 
 def avatar_plan(cfg, work, profile):
-    backend = choice(cfg, "AVATAR_BACKEND", "wav2lip", "musetalk", "ditto")
+    backend = choice(cfg, "AVATAR_BACKEND", "wav2lip", "musetalk", "ditto", "livetalking")
     models = ROOT / "models"
     required = []
     py_avatar = ROOT / "env/bin/python"
@@ -160,8 +166,33 @@ def avatar_plan(cfg, work, profile):
         py_avatar = Path(os.environ.get("AVATARRT_AVATAR_PYTHON") or ROOT / f"{backend}-env/bin/python")
         if not py_avatar.is_absolute():
             raise ValueError("AVATARRT_AVATAR_PYTHON 需要解释器的绝对路径")
-    avatar = [py_avatar, "-m", f"avatarrt.adapters.avatar.{backend}.worker",
-              "--video", PORTRAIT, "--library-dir", work / "data/portrait-library"]
+    avatar = [py_avatar, "-m", f"avatarrt.adapters.avatar.{backend}.worker"]
+    if backend == "livetalking":
+        name = cfg["LIVETALKING_AVATAR"]
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,95}", name):
+            raise ValueError("AVATARRT_LIVETALKING_AVATAR 需要有效的人物目录名")
+        avatar.extend(["--workspace", ROOT, "--avatar-id", name])
+        source = ROOT / "livetalking"
+        artifact = source / "data/avatars" / name
+        weights = ROOT / "ditto-weights"
+        required.extend(source / path for path in ("avatars/ditto_avatar.py", "avatars/ditto/look.py",
+                                                   "avatars/ditto/engines.py", "avatars/ditto/session.py",
+                                                   "avatars/ditto/tags.py", "avatars/ditto/xemo.py",
+                                                   "avatars/audio_features/pcm.py", "registry.py", "utils/logger.py"))
+        required.extend(artifact / path for path in ("ditto.json", "M_c2o.pkl", "full_imgs/00000000.png",
+                                                     "f_s/00000000.npy", "x_s_info/00000000.npz"))
+        required.append(ROOT / "ditto-probe/core/atomic_components/cfg.py")
+        required.extend(weights / path for path in ("ditto_cfg/v0.4_hubert_cfg_pytorch.pkl",
+                                                    "ditto_pytorch/aux_models/hubert_streaming_fix_kv.onnx",
+                                                    "ditto_pytorch/models/stitch_network.pth",
+                                                    "lmdm_v0.4_hubert_fp16_trt10.engine",
+                                                    "warp_b5_engines/decoder_b5_fp16.engine"))
+        required.extend(weights / f"warp_hybrid_engines/hyb_seg{s}.engine" for s in "ABC")
+        packages = "aiohttp cv2 numpy soxr torch onnxruntime tensorrt cuda resampy soundfile av"
+        return avatar, ([py_avatar], packages), required
+
+    required.append(PORTRAIT)
+    avatar.extend(["--video", PORTRAIT, "--library-dir", work / "data/portrait-library"])
     if backend != "ditto":
         detector = models / "s3fd-619a316812.pth"
         required.append(detector)
@@ -299,7 +330,7 @@ import sys
 missing = [name for name in sys.argv[1:] if not find_spec(name)]
 if missing:
     print("缺少模块：", *missing)
-elif "av" in sys.argv[1:]:
+elif sys.argv[1:] == ["av"]:
     try:
         from avatarrt.vp8 import check_vp8
         check_vp8()
@@ -451,7 +482,8 @@ class Deployment:
                       if not shutil.which(name))
         errors.extend(dict.fromkeys(package_errors(packages)))
         errors.extend(model_errors(files, self.cfg["TTS_BACKEND"]))
-        errors.extend(portrait_errors(commands["avatar"][0]))
+        if self.cfg["AVATAR_BACKEND"] != "livetalking":
+            errors.extend(portrait_errors(commands["avatar"][0]))
         for role, command in commands.items():
             try:
                 state = "已就绪" if self.check_role(role, command) else "未启动，端口空闲"
@@ -471,7 +503,7 @@ class Deployment:
             errors.append(str(exc))
         if errors:
             raise RuntimeError("\n".join(errors) + "\n详见 docs/deployment/linux-rtx3060.md 和 docs/models.md")
-        print("预检通过。已核对 Python 模块、模型文件与人物视频首帧，未加载权重。", flush=True)
+        print("预检通过。已核对 Python 模块、模型文件与人物素材，未加载权重。", flush=True)
         return commands
 
     def launch(self, role, command, description):

@@ -42,7 +42,7 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
                avatar_url, avatar_input="phrase", tts_format="wav", early_clause=False, buffer_ms=320,
                max_sessions=1, public_origin=None, llm_health_url=None, tts_health_url=None, tts_speakers=(),
                llm_key=None, tts_key=None, system_prompt=SYSTEM_PROMPT, library=True, trim_opening=False,
-               video_codec="jpeg", pause_detectors=None):
+               video_codec="jpeg", pause_detectors=None, avatar_emotions=False):
     if video_codec == "vp8":
         check_vp8()
     elif video_codec != "jpeg":
@@ -65,7 +65,7 @@ def create_app(recognizer: Recognizer, detector_factory: Callable[[], VoiceActiv
             avatar = HTTPAvatar(client, avatar_url)
         else:
             avatar = StreamingHTTPAvatar(client, avatar_url, pipeline=avatar_input == "pipeline")
-        return Services(dialogue, speakers, avatar, pause_detectors)
+        return Services(dialogue, speakers, avatar, pause_detectors, avatar_emotions)
 
     return create_gateway(recognizer, detector_factory, make_services, avatar_url=avatar_url, probes=probes,
                           buffer_ms=buffer_ms, max_sessions=max_sessions, public_origin=public_origin,
@@ -104,12 +104,13 @@ def main(argv=None):
                         help="首个回答句段仅在确认前导静音后缩短最多 120 毫秒，保留起音")
     parser.add_argument("--video-codec", choices=("jpeg", "vp8"), default="jpeg",
                         help="允许支持 WebCodecs 的浏览器使用 VP8，需安装可选依赖")
-    parser.add_argument("--buffer-ms", type=int, choices=(80, 160, 320), default=320,
+    parser.add_argument("--buffer-ms", type=int, choices=(80, 160, 320, 480), default=320,
                         help="浏览器未指定缓冲参数时使用的音画预缓冲时长")
     parser.add_argument("--avatar-input", choices=("phrase", "stream", "pipeline"), default="phrase",
                         help="整句人物接口、流式接口，或提前发送下一个 PCM 包的流式接口")
     parser.add_argument("--tts-format", choices=("wav", "pcm", "pcm-24k"), default="wav",
                         help="整句 WAV、带 X-PCM-Rate 的 PCM 或标准 24 kHz 裸 PCM")
+    parser.add_argument("--avatar-emotions", action="store_true", help="启用支持表情参数的人物服务")
     parser.add_argument("--avatar-url", required=True, help="人物驱动 HTTP 服务的基础地址")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--asr", choices=RECOGNIZERS, default="sensevoice")
@@ -157,7 +158,8 @@ def main(argv=None):
                          tts_model=args.tts_model, tts_voice=args.tts_voice, tts_speakers=args.tts_speakers,
                          avatar_url=args.avatar_url, system_prompt=prompt, llm_key=llm_key, tts_key=tts_key,
                          library=not args.no_library, trim_opening=args.trim_opening, video_codec=args.video_codec,
-                         avatar_input=args.avatar_input, tts_format=args.tts_format, early_clause=args.early_clause,
+                         avatar_input=args.avatar_input, avatar_emotions=args.avatar_emotions,
+                         tts_format=args.tts_format, early_clause=args.early_clause,
                          buffer_ms=args.buffer_ms, max_sessions=args.max_sessions, public_origin=args.public_origin,
                          llm_health_url=args.llm_health_url, tts_health_url=args.tts_health_url)
     except ModuleNotFoundError as exc:

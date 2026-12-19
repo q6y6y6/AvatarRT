@@ -80,7 +80,8 @@ class Session:
             self.task.cancel()
             self.task = None
 
-    def start(self, turn: int, question: str, *, start_frame: int | None = None, speech: Speech | None = None):
+    def start(self, turn: int, question: str, *, start_frame: int | None = None, speech: Speech | None = None,
+              expressions=()):
         if self.closed:
             raise RuntimeError("会话已关闭")
         if self.binary_media and not 0 < turn < 2**32:
@@ -95,7 +96,7 @@ class Session:
         self.playback_progress.clear()
         # Capture one voice per turn. A new choice must not affect an in-flight phrase or another call.
         selected = self.speech if speech is None else speech
-        self.task = asyncio.create_task(self._answer(turn, question, start_frame, monotonic(), selected))
+        self.task = asyncio.create_task(self._answer(turn, question, start_frame, monotonic(), selected, expressions))
         self.tasks.add(self.task)
         self.task.add_done_callback(self.tasks.discard)
 
@@ -169,8 +170,9 @@ class Session:
         return dict(type="media", turn=turn, offset=offset, rate=RATE, source_frame=frame_index,
                     pcm=base64.b64encode(pcm).decode(), jpeg=base64.b64encode(video).decode())
 
-    async def _answer(self, turn, question, start_frame, started_at, speech):
+    async def _answer(self, turn, question, start_frame, started_at, speech, expressions):
         answer = []
+        previous = None
         offset = 0
         frame_index = 0
 
@@ -189,10 +191,15 @@ class Session:
                 async for phrase in phrases:
                     if self.active != turn:
                         return
+                    avatar = self.avatar
+                    if expressions:
+                        control = expressions[min(len(answer), len(expressions) - 1)]
+                        avatar = avatar.with_expression(control, previous)
+                        previous = control
                     answer.append(phrase)
                     await self._emit(turn, dict(type="text", turn=turn, text=phrase))
                     async with aclosing(self._phrase_audio(phrase, turn, speech)) as samples:
-                        async with closing_stream(render_phrase(self.avatar, samples, phase)) as frames:
+                        async with closing_stream(render_phrase(avatar, samples, phase)) as frames:
                             async for pcm, jpeg in frames:
                                 end_offset = offset + len(pcm) // 2
                                 if not await self.wait_for_media_slot(turn, end_offset):

@@ -32,6 +32,24 @@ async function call(browser, url) {
   assert.equal(sockets.length, 0);
   await expectMetric("sessions", 0);
 
+  await page.locator("#show-settings").click();
+  await page.locator(".emotion").selectOption("happy");
+  await page.locator(".secondary").selectOption("surprise");
+  await page.locator(".neutral-share input").fill("50");
+  await page.locator(".ratio input").fill("90");
+  assert.equal(await page.locator(".neutral-share input").inputValue(), "10");
+  await page.locator(".secondary").selectOption("neutral");
+  assert.equal(await page.locator(".neutral-share").isVisible(), false);
+  await page.locator(".secondary").selectOption("surprise");
+  await page.locator(".ratio input").fill("30");
+  await page.locator(".neutral-share input").fill("20");
+  assert.equal(await page.locator(".composition").textContent(), "开心 50% · 惊讶 30% · 平静 20%");
+  await page.locator(".strength input").fill("8");
+  await page.locator("#add-expression").click();
+  assert.equal(await page.locator(".expression").count(), 2);
+  await page.locator("#remove-expression").click();
+  assert.equal(await page.locator(".expression").count(), 1);
+  await page.locator("#close-settings").click();
   await permissions(["microphone"]);
   await page.getByRole("button", {name: "开启麦克风"}).click();
   await seeColor(1); // Green frames arrive only through the reply stream.

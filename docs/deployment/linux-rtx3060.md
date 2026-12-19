@@ -90,7 +90,7 @@ ssh -NT -o ExitOnForwardFailure=yes \
 
 ## 选择运行模式
 
-不设任何变量时，Wav2Lip256 使用 `realtime`，MuseTalk 和 Ditto 使用 `stable`。设置 `AVATARRT_PLAYBACK_PROFILE` 可覆盖默认值。
+不设任何变量时，Wav2Lip256 使用 `realtime`，MuseTalk、Ditto 和 LiveTalking 使用 `stable`。设置 `AVATARRT_PLAYBACK_PROFILE` 可覆盖默认值。
 
 | 模式 | 网关 | 对话与 Wav2Lip256 |
 | --- | --- | --- |
@@ -98,6 +98,7 @@ ssh -NT -o ExitOnForwardFailure=yes \
 | `stable` | 160 ms 缓冲、150 ms 起音检测、提前分句。关闭提前识别和静音裁剪 | 常规生成，FP32，流式首批 2 帧 |
 | `compatible` | 320 ms 缓冲、200 ms 起音检测，沿用通用分句策略 | 常规生成，FP32，流式首批 4 帧 |
 
+- LiveTalking 的 `stable` 和 `realtime` 均使用 480 ms 起播缓冲，跨过首批 400 ms 的音画。其余后端沿用上表。参见[运行环境、人物素材与实测](../livetalking.md)。
 - `--early-asr` 只在单会话 SenseVoice 与 Silero 组合中启用，仍等待完整句尾。网页的[设备与播放](../studio.md)可单独调整每次开麦的句尾等待时间。`--trim-opening` 仅裁剪首句已确认的前导静音，最多 120 ms。
 - 标准全注意力 Qwen3 的输入与最大生成长度合计不超过 1024 个 token 时可复用解码图，较长上下文走常规生成。图捕获或半精度不适配时，停服并改用 `stable`。
 - 仅在未设置运行模式时读取旧变量 `AVATARRT_LATENCY_TRIAL`，1 对应 `stable`，0 对应 `compatible`。
@@ -136,7 +137,8 @@ SSH 转发中的远端端口改成 20380。停止此实例时运行 `repo/script
 | `AVATARRT_PUBLIC_ORIGIN` | 默认核对当前来源。外部 HTTPS 站点填写完整来源，如 `https://avatar.example.org`，配置见[反向代理示例](../operations.md) |
 | `AVATARRT_TTS_FORMAT`、`AVATARRT_AVATAR_INPUT` | Qwen 默认 `pcm`，VITS 只支持 `wav`。人物默认 `stream`。整句接口分别选 `wav` 和 `phrase`，实验性流式接口可选 `pipeline` |
 | `AVATARRT_VIDEO_CODEC` | 默认 `jpeg`。跨网段可选 `vp8`，需在主环境安装 [视频编码依赖](../protocol.md#可选的-vp8-编码) |
-| `AVATARRT_AVATAR_BACKEND` | 默认 `wav2lip`。另支持 `musetalk` 和 `ditto`。专用解释器 `AVATARRT_AVATAR_PYTHON` 只能通过环境变量指定绝对路径 |
+| `AVATARRT_LIVETALKING_AVATAR` | LiveTalking 表情素材目录名，默认 `morph_sfhq01f`。使用此后端时关闭视频人物库 |
+| `AVATARRT_AVATAR_BACKEND` | 默认 `wav2lip`。另支持 `musetalk`、`ditto` 和 `livetalking`。专用解释器 `AVATARRT_AVATAR_PYTHON` 只能通过环境变量指定绝对路径 |
 | `AVATARRT_DITTO_DECODER_BATCH` | 默认 10，另可选 1 或 5，需与已构建的[解码引擎](../avatar-backends.md)一致 |
 | `AVATARRT_SHARE_GPU` | 默认 0，预检和每项服务启动前检查其他 GPU 计算进程。确认允许共享且显存充足后才设为 1，端口和归属检查仍有效 |
 

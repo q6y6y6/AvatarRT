@@ -133,6 +133,34 @@
         <select id="speaker" autocomplete="off" aria-describedby="speaker-help"></select>
         <p id="speaker-help">下次回答生效，当前播报会继续。</p>
       </div>
+      <section id="expression-setting" hidden aria-labelledby="expression-heading">
+        <h3 id="expression-heading">回答表情</h3>
+        <p>下次回答生效。按朗读句段依次使用，最后一项延续到本轮结束。</p>
+        <div id="expressions"></div>
+        <template id="expression-template">
+          <fieldset class="expression">
+            <legend></legend>
+            <div class="expression-tags">
+              <label>表情<select class="emotion" autocomplete="off"><option value="">原貌</option></select></label>
+              <label>混合表情<select class="secondary" autocomplete="off"><option value="">不混合</option></select></label>
+            </div>
+            <label class="ratio" hidden><span></span><b></b>
+              <input type="range" min="0" max="100" value="50" autocomplete="off">
+            </label>
+            <label class="neutral-share" hidden>平静占比<b></b>
+              <input type="range" min="0" max="100" value="0" autocomplete="off">
+            </label>
+            <p class="composition" hidden></p>
+            <label class="strength">强度<b></b>
+              <input type="range" min="0" max="16" value="16" autocomplete="off">
+            </label>
+          </fieldset>
+        </template>
+        <div class="expression-actions">
+          <button type="button" id="add-expression">添加下一段</button>
+          <button type="button" id="remove-expression">移除末段</button>
+        </div>
+      </section>
       <label class="framing">
         <input type="checkbox" id="fit-video" autocomplete="off">竖屏时显示完整画面
       </label>

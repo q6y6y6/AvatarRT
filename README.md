@@ -31,6 +31,7 @@ repo/scripts/rtx3060 status
 | --- | --- |
 | 换设备、打断、录制或恢复通话 | [通话操作](docs/studio.md) · [人物库](docs/avatar-library.md) |
 | 选择模型、音色与显存配置 | [人物驱动](docs/avatar-backends.md) · [替换模型服务](docs/module-swaps.md) |
+| 在通话中按句段控制表情 | [LiveTalking 接入与部署](docs/livetalking.md) · [表情协议](docs/protocol.md#按句段设置表情) |
 | 接入自己的语音客户端 | [WebSocket 协议](docs/protocol.md) · [语音探针](examples/voice_probe.py) · [WebRTC 实验示例](examples/webrtc/README.md) |
 | 评估响应速度、排查停顿 | [3060 实测与对照](docs/performance.md) · [健康检查和 HTTPS](docs/operations.md) |
 | 阅读源码或参与开发 | [架构和接口](docs/architecture.md) · [安装与测试](docs/installation.md#开发验证) · [更新记录](CHANGELOG.md) |

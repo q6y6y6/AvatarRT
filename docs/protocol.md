@@ -11,7 +11,7 @@
 | `GET /` 和 `GET /assets/{file}` | 通话页和静态资源。首页可能重定向以补充 `buffer_ms`。 |
 | `GET /health` | 网关存活时返回 200 和 `{"status":"ok"}`。 |
 | `GET /ready` | 并行检查对话、合成和人物服务，全部就绪返回 200，否则返回 503。查看 `services` 定位异常。`sessions` 包含握手中的连接，达到 `max_sessions` 时仍可能就绪。 |
-| `GET /api/capabilities` | 返回 `voice`、`voice_ack`、`voice_hold`、`voice_pause_ms`、`binary_media`、`video_codec`、`library`、`speakers`、`buffer_ms` 和 `max_sessions`。 |
+| `GET /api/capabilities` | 返回 `voice`、`voice_ack`、`voice_hold`、`voice_pause_ms`、`binary_media`、`video_codec`、`library`、`speakers`、`emotions`、`buffer_ms` 和 `max_sessions`。 |
 | `GET /avatar/idle.jpg?frame=0` | 读取非负序号的待机 JPEG，`X-Avatar-Frames` 和 `X-Avatar-Fps` 给出总帧数和帧率。 |
 | `GET /metrics` | Prometheus 文本。`avatarrt_first_frame_seconds` 从服务端接受提问计至首次媒体写入完成，未计入语音切段、识别和终端播放。 |
 
@@ -54,6 +54,26 @@
 - `ask.voice` 必须只含当前连接最新一次 `transcript` 的 `capture` 与 `revision`，只能消费一次。`ask` 不接受 `text`。下一次开口、重新开麦、匹配的 `{"type":"voice_stop","capture":1}` 或断开连接都会作废未消费的转写。`voice_stop` 用于关闭采集，不会提交当前片段。
 - `ask` 还可带 `speaker` 和 `start_frame`。`speakers` 为空时省略 `speaker`，否则从列表精确选取名称，如 `"speaker":"Vivian"`。省略时使用默认音色。选择只影响本轮。部署者可用 `--tts-speakers` 声明额外名称，实际合成服务也须支持。`start_frame` 可传待机画面相位，网关会按首帧准备耗时推进相位。
 - 回复中再次开口会打断旧轮。`speaking.stopped_turn` 指出被停止的轮次，没有时为 `null`。手动打断发送 `{"type":"stop","turn":1}`。客户端应立即停止旧音、清理缓冲并丢弃旧轮迟到的数据，无需等待 `end`。
+
+### 按句段设置表情
+
+仅当 `GET /api/capabilities` 返回非空的 `emotions` 时，才可以随 `ask` 发送 `expressions`。仍须引用本连接最新的语音转写。例如首段用半强度开心，第二段起混合开心、惊讶和平静。
+
+```json
+{
+  "type": "ask",
+  "turn": 1,
+  "voice": {"capture": 1, "revision": 2},
+  "expressions": [
+    {"emotion": "happy", "strength": 0.5},
+    {"mix": {"happy": 0.5, "surprise": 0.3, "neutral": 0.2}, "strength": 1}
+  ]
+}
+```
+
+- 序列含 1 到 32 项，与本轮下行 `text` 事件逐项对应。最后一项可重复使用，多出的项随本轮结束丢弃。省略整项 `expressions` 时 LiveTalking 从原貌开始。下一轮独立选择。
+- 每项只能有 `emotion` 或 `mix` 之一，另可有 `strength`。名称必须来自 `emotions`。混合权重为 0 到 1 的数值，总和大于 0 且不超过 1，剩余份额归平静。
+- 强度范围为 0 到 1。0 回到原貌，省略时单表情采用模型推荐值，混合采用 1。表情数据只发给人物渲染服务。其他字段、未知表情、越界数值及非数组序列按协议错误处理。整个控制消息仍受 8192 字节上限限制。
 
 ### 按住说话
 

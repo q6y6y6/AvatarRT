@@ -7,6 +7,7 @@ import { decodeAudio, mediaSocketURL, readMessage, selectMediaMode } from "./med
 import { VP8Decoder } from "./vp8.js";
 import { setupConversation } from "./conversation.js";
 import { setupRecording } from "./recording.js";
+import { setupExpressions } from "./expressions.js";
 
 const $ = id => document.getElementById(id);
 const options = new URLSearchParams(location.search);
@@ -377,6 +378,7 @@ async function preview(selected) {
   mediaMode = transport;
   $("media-mode").textContent = {vp8: "VP8", binary: "JPEG", json: "JPEG · JSON"}[mediaMode];
   configureSpeakers(capabilities?.speakers);
+  readExpressions = setupExpressions(capabilities?.emotions);
   schedule = new PlaybackSchedule(Number(options.get("buffer_ms") ?? capabilities?.buffer_ms));
   $("buffer-value").textContent = schedule.initial * 1000 + " ms";
   $("open-library").hidden = capabilities?.library !== true;
@@ -532,7 +534,7 @@ function placeMeter() {
 portraitLayout.addEventListener("change", placeMeter);
 placeMeter();
 
-let selectedSpeaker;
+let selectedSpeaker, readExpressions;
 function configureSpeakers(speakers) {
   const select = $("speaker");
   select.replaceChildren();
@@ -630,6 +632,7 @@ async function submitTranscript({text, capture, revision}) {
   interrupt("已被插话打断");
   const turn = ++sequence;
   const speaker = selectedSpeaker;
+  const expressions = readExpressions?.();
   active = turn;
   setStatus("正在准备回答");
   $("interrupt").disabled = false;
@@ -647,6 +650,7 @@ async function submitTranscript({text, capture, revision}) {
         turn,
         start_frame: idle.phase(schedule.initial),
         speaker,
+        expressions,
         voice: {capture, revision},
       }));
     }

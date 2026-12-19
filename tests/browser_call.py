@@ -52,6 +52,7 @@ async def speech(request):
 
 
 async def render(request):
+    assert json.loads(request.query["expression"]) == {"mix": {"happy": .5, "surprise": .3, "neutral": .2}, "strength": .5}
     count = len(await request.read()) // MEDIA_FRAME_BYTES
     green = base64.b64encode(jpeg((0, 255, 0))).decode()
     events = [dict(type="frame", index=i, jpeg=green) for i in range(count)]
@@ -67,7 +68,8 @@ async def main():
         url = str(worker.make_url("/")).rstrip("/")
         recognizer = Mock(transcribe=AsyncMock(return_value="测试"))
         app = create_app(recognizer, OneUtterance, avatar_url=url, llm_url=url + "/dialogue",
-                         tts_url=url + "/speech", tts_format="pcm", tts_model="test", tts_voice="test", library=False)
+                         tts_url=url + "/speech", tts_format="pcm", tts_model="test", tts_voice="test", library=False,
+                         avatar_emotions=True)
         async with TestServer(app) as gateway:
             node = await asyncio.create_subprocess_exec("node", Path(__file__).with_suffix(".cjs"),
                                                         str(gateway.make_url("/")))

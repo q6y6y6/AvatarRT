@@ -75,7 +75,7 @@ elif tool == "python":
         if os.getenv("VIDEO_PROBE"):
             python = os.environ["TEST_PYTHON"]
             os.execv(python, [python, *args])
-    elif "av" in args:
+    elif args[3:] == ["av"]:  # Only the dedicated -Bs -c <probe> av check runs the real VP8 probe.
         python = os.environ["TEST_PYTHON"]
         os.execv(python, [python, *args])
 else:
@@ -388,7 +388,10 @@ class LaunchTest(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_text("{}")
-        self.invoke("start", AVATARRT_LIVETALKING_AVATAR="demo")
+        config = {"AVATARRT_LIVETALKING_AVATAR": "demo"}
+        self.assertIn("onnxruntime", self.invoke("doctor", code=1, MISSING="onnxruntime", **config))
+        self.assertFalse((self.root / "mutations").exists())
+        self.invoke("start", **config)
         self.assertIn("avatarrt.adapters.avatar.livetalking.worker", self.args("avatar"))
         self.assertIn("demo", self.args("avatar"))
         self.assertNotIn("--video", self.args("avatar"))

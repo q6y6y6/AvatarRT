@@ -1,6 +1,9 @@
 """Exercise the LiveTalking boundary without importing its optional CUDA runtime."""
 import asyncio
-from contextlib import aclosing
+from contextlib import aclosing, chdir
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 import unittest
@@ -13,7 +16,7 @@ import numpy as np
 from avatarrt.adapters.avatar.expression import TAGS, expression, schedule
 from avatarrt.adapters.avatar.http_avatar import HTTPAvatar, StreamingHTTPAvatar
 from avatarrt.adapters.avatar.livetalking.looks import apply_expression
-from avatarrt.adapters.avatar.livetalking.worker import FeaturePool, LiveTalking, Phrase, idle_loop
+from avatarrt.adapters.avatar.livetalking.worker import FeaturePool, LiveTalking, Phrase, configure, idle_loop
 from avatarrt.adapters.avatar.phrase_service import create_app
 from avatarrt.adapters.contracts import MEDIA_FRAME_BYTES
 from avatar_fixture import JPEG
@@ -44,6 +47,21 @@ class ExpressionTests(unittest.TestCase):
         weights["happy"] = 0
         self.assertEqual(result, {"mix": {"happy": .5, "surprise": .3}})
 
+    def test_configure_leaves_ramp_length_to_livetalking(self):
+        for ramp in (None, "12"):
+            with (
+                self.subTest(ramp=ramp), TemporaryDirectory() as tmp, chdir(tmp),
+                patch.dict(os.environ), patch("sys.path", []),
+            ):
+                os.environ.pop("LT_LOOK_RAMP", None)
+                if ramp:
+                    os.environ["LT_LOOK_RAMP"] = ramp
+                cfg = Path("ditto-weights/ditto_cfg")
+                cfg.mkdir(parents=True)
+                (cfg / "v0.4_hubert_cfg_pytorch.pkl").touch()
+                configure(Path.cwd(), "demo")
+                self.assertEqual(os.getenv("LT_LOOK_RAMP"), ramp)
+
     def test_stage_only_the_artifact_rows_actually_used(self):
         upload = Mock(side_effect=lambda feature: object())
         pool = FeaturePool(np.arange(129), upload)
@@ -57,10 +75,10 @@ class ExpressionTests(unittest.TestCase):
         happy = expression({"emotion": "happy", "strength": .25})
         sad = expression({"emotion": "sad"})
         session = Mock()
-        session.set_tag.return_value = {"look": {"frames": 4}}
+        session.set_tag.return_value = {"look": {"frames": 17}}
         session._peek_looks.return_value = 123, []
         apply_expression(session, sad, happy)
-        session._commit_looks.assert_called_once_with(123, 4)
+        session._commit_looks.assert_called_once_with(123, 17)
         first, second = session.set_tag.call_args_list
         self.assertEqual(first.args, ("happy",))
         self.assertEqual(first.kwargs, {"intensity": .25})
@@ -72,9 +90,18 @@ class ExpressionTests(unittest.TestCase):
         session = Mock()
         session.set_mix.return_value = {"expression": "mix_test"}
         control = expression({"mix": weights, "strength": .75})
-        self.assertEqual(apply_expression(session, control, None), "mix_test")
+        self.assertEqual(apply_expression(session, control, {"emotion": "happy"}), "mix_test")
         session.set_mix.assert_called_once_with(weights, intensity=.75)
         session.set_tag.assert_not_called()
+
+    def test_baked_mix_starts_at_rest_and_has_no_temporary_vector(self):
+        session = Mock()
+        session.set_mix.return_value = {"baked": "mix:happy=0.5,surprise=0.5", "look": {"frames": 17}}
+        weights = {"happy": .5, "surprise": .5}
+        self.assertIsNone(apply_expression(session, {"mix": weights}, {"emotion": "sad"}))
+        session.set_mix.assert_called_once_with(weights, intensity=None)
+        session.set_tag.assert_not_called()
+        session._commit_looks.assert_not_called()
 
     def test_failed_tag_releases_native_pipeline(self):
         engine = LiveTalking("demo")

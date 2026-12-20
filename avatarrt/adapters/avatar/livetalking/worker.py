@@ -50,7 +50,7 @@ def configure(root, avatar_id):
         DITTO_HOME=str(root / "ditto-probe"), DITTO_CFG=str(cfg), DITTO_WEIGHTS=str(weights / "ditto_pytorch"),
         DITTO_DECODE_B10_ENGINE=str(weights / "warp_b5_engines/decoder_b5_fp16.engine"),
         DITTO_RENDER_SIZE="512", LT_ROW_MS="40", LT_FRAME_ROWS=str(REPEAT),
-        DITTO_POSE_STREAM="1", LT_LOOK_RAMP="4", LT_LAG_CATCHUP="off", LT_AVSYNC="drop", LT_POSE_ONLY="0",
+        DITTO_POSE_STREAM="1", LT_LAG_CATCHUP="off", LT_AVSYNC="drop", LT_POSE_ONLY="0",
     )
 
 

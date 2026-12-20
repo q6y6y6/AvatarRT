@@ -3,9 +3,15 @@ const labels = {
   surprise: "惊讶", fear: "害怕", disgust: "厌恶", contempt: "轻蔑",
 };
 
+// These values position the slider. The worker owns the actual default
+// until the user adjusts the strength of a single tag.
+const recommended = {disgust: 8, fear: 8, sad: 12, contempt: 12};
+
 export function phraseExpression(first, second, ratio, strength, neutral = 0) {
   if (!first) return {emotion: "neutral", strength: 0};
-  if (!second || first === second) return {emotion: first, strength};
+  if (!second || first === second) {
+    return strength === undefined ? {emotion: first} : {emotion: first, strength};
+  }
   const mix = {[first]: (100 - ratio - neutral) / 100, [second]: ratio / 100};
   if (neutral) mix.neutral = neutral / 100;
   return {mix, strength};
@@ -43,10 +49,20 @@ export function setupExpressions(tags) {
       second.add(new Option(labels[tag], tag));
     }
 
-    function update() {
+    let mode = null;
+    let adjusted = false;
+
+    function update(event) {
       second.disabled = !first.value;
       if (!first.value || first.value === second.value) second.value = "";
       for (const option of second.options) option.disabled = !!first.value && option.value === first.value;
+      const next = second.value ? "mix" : first.value;
+      if (next !== mode) {
+        mode = next;
+        adjusted = false;
+        strength.valueAsNumber = recommended[mode] ?? 16;
+      }
+      if (event?.target === strength) adjusted = true;
       ratio.parentElement.hidden = composition.hidden = !second.value;
       neutral.parentElement.hidden = !second.value || [first.value, second.value].includes("neutral");
       if (neutral.parentElement.hidden) neutral.value = "0";
@@ -55,7 +71,8 @@ export function setupExpressions(tags) {
       row.querySelector(".ratio span").textContent = (labels[second.value] || "混合表情") + "占比";
       row.querySelector(".ratio b").textContent = ratio.value + "%";
       row.querySelector(".neutral-share b").textContent = neutral.value + "%";
-      row.querySelector(".strength b").textContent = strength.value + " / 16";
+      const prefix = !second.value && !adjusted ? "推荐 " : "";
+      row.querySelector(".strength b").textContent = prefix + strength.value + " / 16";
       if (second.value) {
         composition.textContent = Object.entries(read().mix)
           .map(([tag, share]) => labels[tag] + " " + Math.round(share * 100) + "%").join(" · ");
@@ -63,8 +80,8 @@ export function setupExpressions(tags) {
     }
 
     function read() {
-      return phraseExpression(first.value, second.value, ratio.valueAsNumber, strength.valueAsNumber / 16,
-        neutral.valueAsNumber);
+      const intensity = second.value || adjusted ? strength.valueAsNumber / 16 : undefined;
+      return phraseExpression(first.value, second.value, ratio.valueAsNumber, intensity, neutral.valueAsNumber);
     }
 
     row.oninput = update;

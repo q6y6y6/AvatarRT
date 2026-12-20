@@ -33,7 +33,21 @@ async function call(browser, url) {
   await expectMetric("sessions", 0);
 
   await page.locator("#show-settings").click();
+  const strength = page.locator(".strength input");
+  for (const [tag, value] of Object.entries({fear: 8, disgust: 8, angry: 16, surprise: 16,
+    neutral: 16, contempt: 12, sad: 12})) {
+    await page.locator(".emotion").selectOption(tag);
+    assert.equal(await strength.inputValue(), String(value));
+    assert.match(await page.locator(".strength b").textContent(), /推荐/);
+  }
+  await strength.fill("0");
+  assert.equal(await page.locator(".strength b").textContent(), "0 / 16");
+  await page.locator(".secondary").selectOption("happy");
+  assert.equal(await strength.inputValue(), "16");
+  await page.locator(".secondary").selectOption("");
+  assert.equal(await strength.inputValue(), "12");
   await page.locator(".emotion").selectOption("happy");
+  assert.equal(await strength.inputValue(), "16");
   await page.locator(".secondary").selectOption("surprise");
   await page.locator(".neutral-share input").fill("50");
   await page.locator(".ratio input").fill("90");
@@ -44,15 +58,32 @@ async function call(browser, url) {
   await page.locator(".ratio input").fill("30");
   await page.locator(".neutral-share input").fill("20");
   assert.equal(await page.locator(".composition").textContent(), "开心 50% · 惊讶 30% · 平静 20%");
-  await page.locator(".strength input").fill("8");
+  await strength.fill("8");
   await page.locator("#add-expression").click();
   assert.equal(await page.locator(".expression").count(), 2);
   await page.locator("#remove-expression").click();
   assert.equal(await page.locator(".expression").count(), 1);
+  await page.locator("#add-expression").click();
+  await page.locator(".emotion").last().selectOption("sad");
+  await page.locator("#add-expression").click();
+  await page.locator(".emotion").last().selectOption("fear");
+  await strength.last().fill("0");
+  const asks = [];
+  page.on("websocket", socket => socket.on("framesent", ({payload}) => {
+    if (typeof payload === "string") {
+      const command = JSON.parse(payload);
+      if (command.type === "ask") asks.push(command.expressions);
+    }
+  }));
   await page.locator("#close-settings").click();
   await permissions(["microphone"]);
   await page.getByRole("button", {name: "开启麦克风"}).click();
   await seeColor(1); // Green frames arrive only through the reply stream.
+  assert.deepEqual(asks, [[
+    {mix: {happy: .5, surprise: .3, neutral: .2}, strength: .5},
+    {emotion: "sad"},
+    {emotion: "fear", strength: 0},
+  ]]);
   assert.equal(sockets.length, 1);
   assert.equal(new URL(sockets[0].url()).searchParams.get("media"), "binary");
   await expectMetric("sessions", 1);

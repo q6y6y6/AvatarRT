@@ -5,6 +5,7 @@ from time import monotonic
 
 from aiohttp import WSMsgType
 
+from .adapters.avatar.expression import schedule
 from .session import Session
 from .voice_input import VoiceInput
 
@@ -105,6 +106,9 @@ async def conversation(ws, services, recognizer, detector_factory, metrics, *, b
             if turn <= session.last_turn:
                 raise ValueError("轮次已过期")
             ref = data.get("voice")
+            expressions = ()
+            if services.avatar_emotions and "expressions" in data:
+                expressions = schedule(data.pop("expressions"))
             if not data.keys() <= {"type", "turn", "voice", "speaker", "start_frame"} or not isinstance(ref, dict):
                 raise ValueError("只接受语音提问")
             if ref.keys() != {"capture", "revision"}:
@@ -120,7 +124,7 @@ async def conversation(ws, services, recognizer, detector_factory, metrics, *, b
             if question is None:
                 await send(dict(type="error", turn=turn, text="这段语音已过期"))
                 return
-            session.start(turn, question, start_frame=start_frame, speech=speaker)
+            session.start(turn, question, start_frame=start_frame, speech=speaker, expressions=expressions)
             started = first_phrase = monotonic()
         elif kind == "stop":
             session.interrupt(turn)

@@ -7,9 +7,10 @@ from aiohttp import web
 
 from ..contracts import AVATAR_FPS, MAX_AVATAR_AUDIO_BYTES, MEDIA_FRAME_BYTES
 from ..worker import inference_thread, stream_io
+from .expression import expression
 
 
-def create_app(engine, *, warmup=None):
+def create_app(engine, *, warmup=None, expressions=False):
     app = web.Application(client_max_size=MAX_AVATAR_AUDIO_BYTES + 1)
     executor = inference_thread(app, engine.name, warmup)
     lock = asyncio.Lock()
@@ -36,6 +37,18 @@ def create_app(engine, *, warmup=None):
 
     async def render(request):
         start = integer(request, "start_frame")
+        args = (start,)
+        for key in ("expression", "previous_expression"):
+            if key not in request.query:
+                continue
+            raw = request.query[key]
+            if (not expressions or "expression" not in request.query or len(raw) > 512
+                    or len(request.query.getall(key)) != 1):
+                raise web.HTTPBadRequest(text="unsupported expression")
+            try:
+                args += (expression(json.loads(raw)),)
+            except (ValueError, RecursionError):
+                raise web.HTTPBadRequest(text="invalid expression") from None
         stream = request.method == "GET"
         if stream:
             response = web.WebSocketResponse(max_msg_size=4 * MEDIA_FRAME_BYTES + 1)
@@ -49,7 +62,7 @@ def create_app(engine, *, warmup=None):
 
         loop = asyncio.get_running_loop()
         async with lock:
-            opening = loop.run_in_executor(executor, engine.open, start)
+            opening = loop.run_in_executor(executor, engine.open, *args)
             try:
                 phrase = await asyncio.shield(opening)
                 await stream_io(request, response.prepare(request))

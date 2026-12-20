@@ -9,6 +9,7 @@ from typing import NamedTuple
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, WSServerHandshakeError, web
 
 from .adapters import Avatar, Dialogue, Speech, VoiceActivityDetector
+from .adapters.avatar.expression import TAGS
 from .metrics import Metrics
 from .protocol import conversation
 from .vp8 import VP8Encoder
@@ -66,6 +67,7 @@ class Services(NamedTuple):
     speakers: dict[str, Speech]
     avatar: Avatar
     pause_detectors: dict[int, Callable[[], VoiceActivityDetector]] | None = None
+    avatar_emotions: bool = False
 
 
 def create_gateway(recognizer, detector_factory, make_services, *, avatar_url, probes,
@@ -160,6 +162,7 @@ def create_gateway(recognizer, detector_factory, make_services, *, avatar_url, p
         speakers = list(services.speakers) if len(services.speakers) > 1 else []
         return web.json_response(dict(voice=True, voice_ack=True, voice_hold=True, library=available,
                                       voice_pause_ms=sorted(services.pause_detectors or ()),
+                                      emotions=TAGS if services.avatar_emotions else [],
                                       binary_media=True, speakers=speakers, buffer_ms=buffer_ms,
                                       max_sessions=max_sessions, video_codec=video_codec))
 

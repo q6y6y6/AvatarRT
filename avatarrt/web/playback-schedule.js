@@ -1,7 +1,7 @@
 // Reserve a contiguous stretch of the audio clock for already decoded audio/video pairs.
 export class PlaybackSchedule {
   constructor(bufferMs) {
-    this.initial = [80, 160, 320].includes(bufferMs) ? bufferMs / 1000 : 0.32;
+    this.initial = [80, 160, 320, 480].includes(bufferMs) ? bufferMs / 1000 : 0.32;
     this.reset();
   }
 
@@ -21,7 +21,7 @@ export class PlaybackSchedule {
     let start = this.end;
     if (start <= now) {
       if (this.end > 0 && this.retryAt === null) {
-        this.target = Math.min(0.32, this.target * 2);
+        this.target = Math.min(Math.max(0.32, this.initial), this.target * 2);
         this.retryAt = this.end + this.target;
       }
       const deadlineReached = this.retryAt !== null && now >= this.retryAt && duration + 1e-9 >= this.initial;

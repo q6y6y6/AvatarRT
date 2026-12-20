@@ -75,7 +75,7 @@ elif tool == "python":
         if os.getenv("VIDEO_PROBE"):
             python = os.environ["TEST_PYTHON"]
             os.execv(python, [python, *args])
-    elif "av" in args:
+    elif args[3:] == ["av"]:  # Only the dedicated -Bs -c <probe> av check runs the real VP8 probe.
         python = os.environ["TEST_PYTHON"]
         os.execv(python, [python, *args])
 else:
@@ -362,6 +362,42 @@ class LaunchTest(unittest.TestCase):
         self.invoke("stop")
         self.invoke("start", AVATARRT_PLAYBACK_PROFILE="realtime")
         self.assertIn("--cuda-graph", self.args("avatar"))
+
+    def test_livetalking_uses_registered_artifact_without_video_or_library(self):
+        self.env.update(AVATARRT_AVATAR_BACKEND="livetalking", BACKEND="livetalking",
+                        AVATARRT_AVATAR_PYTHON=str(self.root / "env/bin/python"))
+        self.assertIn("LIVETALKING_AVATAR", self.invoke("doctor", code=2, AVATARRT_LIVETALKING_AVATAR="../bad"))
+        (self.root / "assets/portrait.mp4").unlink()
+        (self.root / "models/s3fd-619a316812.pth").unlink()
+        (self.root / "models/wav2lip256.pth").unlink()
+        self.assertIn("ditto.json", self.invoke("doctor", code=1))
+        for name in ("livetalking/avatars/ditto_avatar.py", "livetalking/avatars/ditto/engines.py",
+                     "livetalking/avatars/ditto/look.py", "livetalking/utils/logger.py", "livetalking/registry.py",
+                     "livetalking/avatars/ditto/session.py", "livetalking/avatars/ditto/tags.py",
+                     "livetalking/avatars/ditto/xemo.py", "livetalking/avatars/audio_features/pcm.py",
+                     "ditto-probe/core/atomic_components/cfg.py",
+                     "ditto-weights/ditto_cfg/v0.4_hubert_cfg_pytorch.pkl",
+                     "ditto-weights/ditto_pytorch/aux_models/hubert_streaming_fix_kv.onnx",
+                     "ditto-weights/ditto_pytorch/models/stitch_network.pth",
+                     "ditto-weights/lmdm_v0.4_hubert_fp16_trt10.engine",
+                     "ditto-weights/warp_b5_engines/decoder_b5_fp16.engine",
+                     *(f"ditto-weights/warp_hybrid_engines/hyb_seg{s}.engine" for s in "ABC"),
+                     *("livetalking/data/avatars/demo/" + file for file in (
+                         "ditto.json", "M_c2o.pkl", "full_imgs/00000000.png", "f_s/00000000.npy",
+                         "x_s_info/00000000.npz"))):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text("{}")
+        config = {"AVATARRT_LIVETALKING_AVATAR": "demo"}
+        self.assertIn("onnxruntime", self.invoke("doctor", code=1, MISSING="onnxruntime", **config))
+        self.assertFalse((self.root / "mutations").exists())
+        self.invoke("start", **config)
+        self.assertIn("avatarrt.adapters.avatar.livetalking.worker", self.args("avatar"))
+        self.assertIn("demo", self.args("avatar"))
+        self.assertNotIn("--video", self.args("avatar"))
+        self.assertIn("--avatar-emotions", self.args("web"))
+        self.assertEqual(self.args("web")[self.args("web").index("--buffer-ms") + 1], "480")
+        self.assertIn("--no-library", self.args("web"))
 
     def test_named_ditto_uses_private_workspace_and_shared_weights(self):
         weights = self.root / "ditto-weights"

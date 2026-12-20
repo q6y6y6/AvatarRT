@@ -89,6 +89,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(caps["voice"] and caps["binary_media"])
         self.assertFalse(caps["library"])
         self.assertEqual(caps["speakers"], [])
+        self.assertEqual(caps["emotions"], [])
         self.assertEqual(caps["video_codec"], "jpeg")
         self.assertEqual((await client.get("/ws?media=vp8")).status, 400)
         self.assertEqual(caps["buffer_ms"], 160)
@@ -673,6 +674,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         client = await self.gateway()
         ref = {"capture": 1, "revision": 2}
         for fields in ({"text": "冒充问题"}, {"voice": ref, "text": "冒充问题"},
+                       {"voice": ref, "expressions": [{"emotion": "sad"}]},
                        {"voice": ref, "speaker": "Unknown"}, {"voice": ref, "speaker": []},
                        {"voice": dict(ref, text="冒充问题")}, {"voice": {"capture": 1, "revision": True}}):
             async with client.ws_connect("/ws") as socket:
@@ -746,6 +748,48 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     release.set()
                     await busy
+
+    async def test_expression_schedule_is_local_to_each_turn_and_never_spoken(self):
+        received, prior = [], []
+
+        @web.middleware
+        async def capture(request, handler):
+            if request.path == "/render":
+                received.append(json.loads(request.query.get("expression", "null")))
+                prior.append(json.loads(request.query.get("previous_expression", "null")))
+            return await handler(request)
+
+        self.worker.middlewares.append(capture)
+        client = await self.gateway(avatar_emotions=True)
+        caps = await (await client.get("/api/capabilities")).json()
+        self.assertIn("happy", caps["emotions"])
+        plan = [{"emotion": "happy", "strength": .5}, {"mix": {"sad": .5, "fear": .5}, "strength": 1}]
+
+        question = "这是第一个句段。这是第二个句段。这是第三个句段。"
+
+        async def recognize(_):
+            return question
+
+        self.recognizer.transcribe = recognize
+        async with client.ws_connect("/ws") as ws:
+            for turn in (1, 2):
+                await ws.send_json(dict(type="voice_start", capture=turn))
+                await ws.receive_json(timeout=2)
+                await ws.send_bytes(b"\x00\x10" * INPUT_FRAME_SAMPLES)
+                for state in ("speaking", "recognizing", "transcript"):
+                    event = await ws.receive_json(timeout=2)
+                    self.assertEqual(event["state"], state)
+                ask = dict(type="ask", turn=turn, voice=dict(capture=turn, revision=event["revision"]))
+                if turn == 1:
+                    ask["expressions"] = plan
+                await ws.send_json(ask)
+                for kind in ["text", "media"] * 3 + ["end"]:
+                    self.assertEqual((await ws.receive_json(timeout=2))["type"], kind)
+                await ws.send_json(dict(type="played", turn=turn))
+        self.assertEqual(received, [*plan, plan[-1], None, None, None])
+        self.assertEqual(prior, [None, *plan, None, None, None])
+        self.assertEqual("".join(text for text, _ in self.synthesized), ("收到" + question) * 2)
+        self.assertEqual(self.history[-1][1], "收到" + question)
 
     async def test_simultaneous_voice_turns_isolate_history_and_use_both_encodings(self):
         client = await self.gateway(max_sessions=2, tts_speakers=("Ryan", "Vivian", "Ryan"))

@@ -5,6 +5,7 @@ import binascii
 import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing, suppress
+from copy import copy
 
 import aiohttp
 
@@ -27,6 +28,15 @@ class HTTPAvatar:
     def __init__(self, client: aiohttp.ClientSession, url: str):
         self.client = client
         self.url = url.rstrip("/")
+        self.params = {}
+
+    def with_expression(self, control, previous=None):
+        # Services share their connection pool. Never mutate another call's render parameters.
+        avatar = copy(self)
+        avatar.params = {"expression": json.dumps(control, separators=(",", ":"))}
+        if previous is not None:
+            avatar.params["previous_expression"] = json.dumps(previous, separators=(",", ":"))
+        return avatar
 
     async def idle_frame(self, index: int) -> tuple[bytes, int, int]:
         async with self.client.get(f"{self.url}/idle.jpg", params={"frame": index}, timeout=POSTER_TIMEOUT,
@@ -50,7 +60,7 @@ class HTTPAvatar:
     async def render(self, pcm: bytes, start_frame: int) -> AsyncIterator[bytes]:
         try:
             async with self.client.post(
-                f"{self.url}/render", params={"start_frame": start_frame}, data=pcm,
+                f"{self.url}/render", params={"start_frame": start_frame, **self.params}, data=pcm,
                 headers={"Content-Type": "application/octet-stream"}, timeout=RENDER_TIMEOUT,
                 allow_redirects=False, read_bufsize=MAX_JPEG_BYTES * 2,
             ) as response:
@@ -124,7 +134,7 @@ class StreamingHTTPAvatar(HTTPAvatar):
         pending = bytearray()
         index = 0
         ws = await renderer_io(self.client.ws_connect(
-            f"{self.url}/render-stream", params={"start_frame": phase()}, max_msg_size=MAX_JPEG_BYTES + 5,
+            f"{self.url}/render-stream", params={"start_frame": phase(), **self.params}, max_msg_size=MAX_JPEG_BYTES + 5,
         ))
         try:
             async def receive(marker):

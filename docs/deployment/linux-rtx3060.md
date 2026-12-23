@@ -129,13 +129,13 @@ SSH 转发中的远端端口改成 20380。停止此实例时运行 `repo/script
 | `AVATARRT_INSTANCE` | 默认留空。命名实例使用 1–32 位小写字母、数字或连字符，首位不能是连字符 |
 | `AVATARRT_BASE_PORT` | 默认 19380，允许 1–65532，依次分配网页、对话、合成、人物端口 |
 | `AVATARRT_MAX_SESSIONS` | 默认 1，可设 1–32。限制接入数，实际并发能力需压测 |
-| `AVATARRT_TTS_BACKEND` | 默认 `qwen`，也可用 `vits` 启动 CPU 中文合成 |
-| `AVATARRT_TTS_VOICE` | Qwen 默认 `Serena`，VITS 默认 `66`。可用音色见本地 Qwen3-TTS 配置的 `talker_config.spk_id` |
+| `AVATARRT_TTS_BACKEND` | 默认 `qwen`，可选 `vits` 或 [`indextts` 个性化音色](../indextts.md) |
+| `AVATARRT_TTS_VOICE` | Qwen 默认 `Serena`，VITS 默认 `66`，IndexTTS 固定 `SSB0005_v1`。可用音色见本地 Qwen3-TTS 配置的 `talker_config.spk_id` |
 | `AVATARRT_TTS_SPEAKERS` | 省略时 Qwen 另提供已有的中文预设，VITS 只开放默认音色。逗号分隔额外音色，如 `Vivian,Uncle_Fu`。显式写空值仅保留默认音色 |
 | `AVATARRT_SYSTEM_PROMPT_FILE` | 可选 UTF-8 角色提示文件，1–4096 个字符。相对路径以 `repo/` 的上级工作目录为准。修改内容后重启 |
 | `AVATARRT_LIBRARY` | 默认 1。设为 0 关闭网关人物管理 API 与网页入口，保留通话 |
 | `AVATARRT_PUBLIC_ORIGIN` | 默认核对当前来源。外部 HTTPS 站点填写完整来源，如 `https://avatar.example.org`，配置见[反向代理示例](../operations.md) |
-| `AVATARRT_TTS_FORMAT`、`AVATARRT_AVATAR_INPUT` | Qwen 默认 `pcm`，VITS 只支持 `wav`。人物默认 `stream`。整句接口分别选 `wav` 和 `phrase`，实验性流式接口可选 `pipeline` |
+| `AVATARRT_TTS_FORMAT`、`AVATARRT_AVATAR_INPUT` | Qwen 默认 `pcm`，VITS 和 IndexTTS 只支持 `wav`。人物默认 `stream`。整句接口分别选 `wav` 和 `phrase`，实验性流式接口可选 `pipeline` |
 | `AVATARRT_VIDEO_CODEC` | 默认 `jpeg`。跨网段可选 `vp8`，需在主环境安装 [视频编码依赖](../protocol.md#可选的-vp8-编码) |
 | `AVATARRT_LIVETALKING_AVATAR` | LiveTalking 表情素材目录名，默认 `morph_sfhq01f`。使用此后端时关闭视频人物库 |
 | `AVATARRT_AVATAR_BACKEND` | 默认 `wav2lip`。另支持 `musetalk`、`ditto` 和 `livetalking`。专用解释器 `AVATARRT_AVATAR_PYTHON` 只能通过环境变量指定绝对路径 |

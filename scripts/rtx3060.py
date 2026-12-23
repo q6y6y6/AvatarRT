@@ -21,6 +21,8 @@ from avatarrt.settings import max_sessions, prompt_text, public_origin  # noqa: 
 
 LLM = "Qwen3-1.7B"
 QWEN_TTS = "Qwen3-TTS-12Hz-0.6B-CustomVoice"
+INDEX_TTS = "IndexTTS-2.5"
+INDEX_VOICE = "SSB0005_v1"
 VITS = "vits-icefall-zh-aishell3"
 DEFAULTS = {
     "INSTANCE": "", "BASE_PORT": "19380", "SHARE_GPU": "0", "MAX_SESSIONS": "1",
@@ -47,7 +49,10 @@ def settings(path):
                 raise ValueError(f"{path}:{n} 未知或重复的配置项，需要 AVATARRT_名称=值")
             values[name] = value.strip()
     defaults = DEFAULTS
-    if os.environ.get("AVATARRT_TTS_BACKEND", values.get("TTS_BACKEND")) == "vits":
+    backend = os.environ.get("AVATARRT_TTS_BACKEND", values.get("TTS_BACKEND"))
+    if backend == "indextts":
+        defaults = DEFAULTS | {"TTS_VOICE": INDEX_VOICE, "TTS_FORMAT": "wav", "TTS_SPEAKERS": ""}
+    elif backend == "vits":
         defaults = DEFAULTS | {"TTS_VOICE": "66", "TTS_FORMAT": "wav", "TTS_SPEAKERS": ""}
     config = {k: os.environ.get("AVATARRT_" + k, values.get(k, v)) for k, v in defaults.items()}
     # The original Bash launcher treated empty legacy overrides as unset.
@@ -67,8 +72,8 @@ def choice(cfg, key, *choices):
 def plan(cfg, ports, work, speakers):
     """Build worker commands and checks together so unselected models stay optional."""
     avatar_input = choice(cfg, "AVATAR_INPUT", "stream", "pipeline", "phrase")
-    backend = choice(cfg, "TTS_BACKEND", "qwen", "vits")
-    tts_format = choice(cfg, "TTS_FORMAT", "wav") if backend == "vits" else choice(cfg, "TTS_FORMAT", "pcm", "wav")
+    backend = choice(cfg, "TTS_BACKEND", "qwen", "vits", "indextts")
+    tts_format = choice(cfg, "TTS_FORMAT", "wav") if backend != "qwen" else choice(cfg, "TTS_FORMAT", "pcm", "wav")
     voice = cfg["TTS_VOICE"]
     if not re.fullmatch(r"[a-zA-Z0-9_]+", voice):
         raise ValueError("AVATARRT_TTS_VOICE 需要有效的预设音色名称或编号")
@@ -91,7 +96,19 @@ def plan(cfg, ports, work, speakers):
                 models / LLM / "tokenizer.json", models / LLM / "tokenizer_config.json"]
     packages = [([py], "aiohttp numpy soxr torch transformers accelerate safetensors sherpa_onnx"),
                 avatar_packages]
-    if backend == "vits":
+    if backend == "indextts":
+        tts = INDEX_TTS
+        lab = ROOT / "indextts-lab"
+        speech = ["/usr/bin/env", f"PYTHONPATH={ROOT}/indextts-http", ROOT / "indextts-env/bin/python"]
+        packages.append((speech, "aiohttp numpy torch torchaudio transformers peft omegaconf safetensors"))
+        required.extend(lab / name for name in (
+            "runtime/indextts/infer_v2_5.py", "fixed_v1/lora_model.py", "fixed_v1/text_alignment.py",
+            "runtime/checkpoints/config.yaml", "runtime/checkpoints/gpt.pth",
+            "runtime/checkpoints/s2mel.pth", "runtime/checkpoints/codec.pth",
+            "data/aishell3_SSB0005/train/wav/SSB0005/SSB00050010.wav",
+            "results/SSB0005_lora_run001/checkpoints/epoch_008/adapter/adapter_config.json",
+            "results/SSB0005_lora_run001/checkpoints/epoch_008/adapter/adapter_model.safetensors"))
+    elif backend == "vits":
         speech, tts = [py], VITS
         required.extend(models / tts / name for name in (
             "model.onnx", "tokens.txt", "lexicon.txt", "phone.fst", "date.fst", "number.fst"))
@@ -144,7 +161,7 @@ def plan(cfg, ports, work, speakers):
     commands = {
         "dialogue": [py, "-m", "avatarrt.adapters.dialogue.qwen_worker", "--model-dir", models / LLM],
         "speech": [*speech, "-m", f"avatarrt.adapters.tts.{backend}.worker",
-                   "--model-dir", models / tts, "--voice", voice],
+                   "--model-dir", lab if backend == "indextts" else models / tts, "--voice", voice],
         "avatar": avatar, "web": web,
     }
     if profile == "realtime":
@@ -241,6 +258,10 @@ def avatar_plan(cfg, work, profile):
 
 
 def speaker_choices(cfg):
+    if cfg["TTS_BACKEND"] == "indextts":
+        if cfg["TTS_VOICE"] != INDEX_VOICE or cfg["TTS_SPEAKERS"]:
+            raise ValueError(f"IndexTTS 仅支持 {INDEX_VOICE}，请留空 AVATARRT_TTS_SPEAKERS")
+        return []
     if cfg["TTS_BACKEND"] == "vits":
         numbers = {str(i) for i in range(174)}
         default = cfg["TTS_VOICE"]

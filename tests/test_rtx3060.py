@@ -269,6 +269,28 @@ class LaunchTest(unittest.TestCase):
         args = self.args("web")
         self.assertEqual(args[args.index("--video-codec") + 1], "vp8")
 
+    def test_indextts_uses_isolated_lora_and_wav(self):
+        opts = dict(AVATARRT_TTS_BACKEND="indextts", MISSING="faster_qwen3_tts")
+        (self.root / "indextts-env").symlink_to(self.root / "env")
+        lab = self.root / "indextts-lab"
+        self.assertIn("adapter_model.safetensors", self.invoke("doctor", code=1, **opts))
+        for name in ("runtime/indextts/infer_v2_5.py", "fixed_v1/lora_model.py", "fixed_v1/text_alignment.py",
+                     "runtime/checkpoints/config.yaml", "runtime/checkpoints/gpt.pth",
+                     "runtime/checkpoints/s2mel.pth", "runtime/checkpoints/codec.pth",
+                     "data/aishell3_SSB0005/train/wav/SSB0005/SSB00050010.wav",
+                     "results/SSB0005_lora_run001/checkpoints/epoch_008/adapter/adapter_config.json",
+                     "results/SSB0005_lora_run001/checkpoints/epoch_008/adapter/adapter_model.safetensors"):
+            (lab / name).parent.mkdir(parents=True, exist_ok=True)
+            (lab / name).write_bytes(b"model")
+        self.invoke("doctor", code=2, **opts, AVATARRT_TTS_FORMAT="pcm")
+        self.invoke("doctor", code=1, **opts, AVATARRT_TTS_VOICE="other")
+        self.invoke("start", **opts)
+        self.assertIn("avatarrt.adapters.tts.indextts.worker", self.args("speech"))
+        self.assertIn(str(self.root / "indextts-env/bin/python"), self.args("speech"))
+        self.assertIn(str(lab), self.args("speech"))
+        for value in ("wav", "IndexTTS-2.5", "SSB0005_v1"):
+            self.assertIn(value, self.args("web"))
+
     def test_vits_requires_only_its_own_assets_and_uses_wav(self):
         opts = dict(AVATARRT_TTS_BACKEND="vits", MISSING="faster_qwen3_tts")
         models = self.root / "models"
